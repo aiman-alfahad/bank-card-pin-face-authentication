@@ -306,15 +306,16 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertIn("encrypted", out)
             code, out = self.run_cli("atm", "--bank", bank, "--card", PAN, "--pin", PIN,
-                                     "--face", f("alice_live"), "--amount", "50")
+                                     "--image", f("alice_live"), "--amount", "50")
+            self.assertIn("offline test mode", out)
             self.assertEqual(code, 0, out)
             self.assertIn("approved", out)
             code, out = self.run_cli("atm", "--bank", bank, "--card", PAN, "--pin", "9183",
-                                     "--face", f("alice_live"))
+                                     "--image", f("alice_live"))
             self.assertEqual(code, 1)
             self.assertIn("Wrong PIN", out)
             code, out = self.run_cli("atm", "--bank", bank, "--card", PAN, "--pin", PIN,
-                                     "--face", f("bob"), "--face", f("bob"), "--face", f("bob"))
+                                     "--image", f("bob"), "--image", f("bob"), "--image", f("bob"))
             self.assertEqual(code, 1)
             self.assertIn("blocked", out)
             code, out = self.run_cli("status", "--bank", bank)

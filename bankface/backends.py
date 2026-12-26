@@ -5,6 +5,7 @@ methods, so the encoder is pluggable:
 
 * ``locate(rgb) -> list[(top, right, bottom, left)]``
 * ``encode(rgb, boxes) -> list[np.ndarray of shape (128,)]``
+* ``face_landmarks(rgb, boxes) -> list[dict]`` (only for the live ATM camera: eyes -> blink)
 
 :class:`DlibBackend` is the real one (the same ``face_recognition`` / dlib
 ResNet model the original 2021 code used). It is imported lazily, so the rest of the
@@ -79,6 +80,14 @@ class DlibBackend:
         return [np.asarray(e, dtype=np.float64) for e in
                 self._fr.face_encodings(rgb, known_face_locations=list(boxes),
                                         num_jitters=self.jitters, model=self.landmarks)]
+
+
+    def face_landmarks(self, rgb: np.ndarray, boxes: Sequence[Box]) -> List[dict]:
+        """68-point landmarks per box (dict with "left_eye", "right_eye", ... point lists)."""
+        if not boxes:
+            return []
+        rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
+        return self._fr.face_landmarks(rgb, face_locations=list(boxes), model="large")
 
 
 def get_backend(name: str = "dlib", **kwargs) -> Backend:

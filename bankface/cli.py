@@ -2,11 +2,16 @@
 
     bankface test-cards
     bankface enroll --card 4111111111111111 --name "Test Customer" --face photo.jpg      # asks for the PIN
-    bankface atm    --card 4111111111111111 --face live.jpg [--face live2.jpg] --amount 200
-    bankface atm    --card 4111111111111111 --camera 0
+    bankface atm    --card 4111111111111111 [--camera 0] --amount 200     # live camera + blink
+    bankface atm    --card ... --image test.jpg     # OFFLINE TESTS ONLY, never at a real ATM
     bankface status | show --card ... | unblock --card ... | audit
 
-Faces can be photos (encoded with dlib) or 512-byte ``.bin`` templates.
+At the ATM the face is checked live: after a correct PIN the camera opens, a box
+follows the face with the result written above it, the decision is a vote over
+several frames and the customer must blink (a held-up photo does not blink).
+``--image`` exists only for tests and offline evaluation: anyone can hold up or
+upload a photo, so it must never be used at a real ATM.
+Enrolment faces can be photos (encoded with dlib) or 512-byte ``.bin`` templates.
 Exit codes: 0 approved / ok, 1 denied, 2 input error.
 """
 
@@ -75,29 +80,30 @@ def cmd_enroll(a) -> int:
     return 0
 
 
-def _camera_faces(index: int, attempts: int):
-    """Yield one encoding (or None) per attempt from the webcam."""
-    import cv2  # optional dependency
-
-    from .backends import largest_box
-
-    cap = cv2.VideoCapture(index)
-    if not cap.isOpened():
-        raise RuntimeError(f"cannot open camera {index}")
+def _live_camera(atm, a):
+    """PIN accepted -> open the camera -> live box + status -> vote + blink."""
     try:
-        be = _encoder()
-        for _ in range(attempts):
-            ok, frame = cap.read()
-            if not ok:
-                yield None
-                continue
-            import numpy as np
+        from .camera import LiveCamera
 
-            rgb = np.ascontiguousarray(frame[:, :, ::-1])
-            box = largest_box(be.locate(rgb))
-            yield be.encode(rgb, [box])[0] if box else None
+        cam = LiveCamera(_encoder(), index=a.camera, window=None if a.headless else "ATM camera (q = cancel)")
+    except Exception as e:  # no OpenCV, no camera, no dlib
+        print(f"camera not available: {e}", file=sys.stderr)
+        return None
+    print("Look at the camera and blink when asked.")
+    last = {"label": None}
+
+    def on_frame(obs, status):
+        cam.show(obs, status)
+        if a.headless and status.label != last["label"]:
+            print("  " + status.label)
+            last["label"] = status.label
+        if status.final and not status.ok:
+            print(f"  attempt failed: {status.reason}")
+
+    try:
+        return atm.verify_live(cam.observations(), on_frame=on_frame)
     finally:
-        cap.release()
+        cam.close()
 
 
 def cmd_atm(a) -> int:
@@ -118,26 +124,23 @@ def cmd_atm(a) -> int:
         if s.code == "card_blocked" or a.pin is not None:
             atm.eject()
             return 1
-    if a.camera is not None:
-        faces = _camera_faces(a.camera, atm.max_face_attempts)
-    else:
-        if not a.face:
-            print("give --face IMAGE (repeatable) or --camera N", file=sys.stderr)
+    if not a.image:
+        s = _live_camera(atm, a)
+        if s is None:
             atm.eject()
             return 2
-
-        def gen():
-            for f in a.face:
-                try:
-                    yield _encode(f)
-                except NoFaceError:
-                    yield None
-        faces = gen()
-    for enc in faces:
-        s = atm.present_face(enc)
         print(s)
-        if s.ok or s.code == "card_blocked":
-            break
+    else:
+        print("[offline test mode: still images, no liveness check - not for ATM use]")
+        for f in a.image:
+            try:
+                enc = _encode(f)
+            except NoFaceError:
+                enc = None
+            s = atm.present_face(enc)
+            print(s)
+            if s.ok or s.code == "card_blocked":
+                break
     if atm.state != "authenticated":
         if atm.state == "face":
             print("Not enough face images; session cancelled.")
@@ -206,8 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("atm", help="ATM session: card, PIN, face, withdrawal")
     common(p)
     p.add_argument("--pin", help="PIN (otherwise asked without echo, up to 3 times)")
-    p.add_argument("--face", action="append", help="live face photo or .bin (repeat for more attempts)")
-    p.add_argument("--camera", type=int, help="use this webcam instead of --face")
+    p.add_argument("--camera", type=int, default=0, help="webcam index for the live check (default 0)")
+    p.add_argument("--headless", action="store_true", help="no video window; print the live status instead")
+    p.add_argument("--image", "--face", dest="image", action="append",
+                   help="OFFLINE TESTS ONLY (no liveness): still photo or .bin per attempt; "
+                        "never use at a real ATM, anyone can show a photo")
     p.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
     p.add_argument("--amount", type=float, default=100)
     p.set_defaults(fn=cmd_atm)

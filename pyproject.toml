@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bank-card-pin-face-authentication"
-version = "1.0.0"
+version = "1.1.0"
 description = "Two-factor ATM authentication simulation: PIN + face template encrypted with a PIN-derived key, evaluated against stolen-card attacks on LFW"
 readme = "README.md"
 license = {text = "MIT"}
@@ -20,7 +20,7 @@ classifiers = [
 
 [project.optional-dependencies]
 dlib = ["dlib-bin>=19.24", "face_recognition_models>=0.3.0", "setuptools"]
-camera = ["opencv-python-headless>=4.5"]
+camera = ["opencv-python>=4.5"]  # with a video window; headless builds need --headless
 eval = ["matplotlib>=3.5"]
 
 [project.scripts]

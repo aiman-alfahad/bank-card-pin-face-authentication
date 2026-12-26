@@ -35,8 +35,12 @@ button.thumb img{width:80px;height:96px;object-fit:cover;border-radius:4px}
 label.filebtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--accent);color:var(--accent);border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600}
 label.filebtn input{position:absolute;width:1px;height:1px;opacity:0}
 .cv{width:100%;max-height:300px;object-fit:contain;border-radius:8px;background:var(--grid);display:block;margin-top:8px}
-.cv[hidden],video[hidden]{display:none}
-video{width:100%;max-height:300px;border-radius:8px;background:#000;margin-top:8px}
+.cv[hidden],video[hidden],.live[hidden]{display:none}
+.live{position:relative;width:100%;max-width:560px;margin-top:8px;border-radius:10px;overflow:hidden;background:#000;line-height:0}
+.live video{display:block;width:100%;height:auto;transform:scaleX(-1)}
+.live canvas{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+.live .rec{position:absolute;right:8px;top:8px;background:#cf222e;color:#fff;font:700 11px/1 system-ui,sans-serif;padding:4px 6px;border-radius:4px;letter-spacing:.05em}
+.steps{margin:6px 0 0;padding-left:1.2em;font-size:.88rem;color:var(--muted)}
 .status{font-size:.88rem;color:var(--muted);min-height:1.3em;margin-top:4px}
 .ok{color:var(--accent)}.bad{color:var(--bad)}.warn{color:var(--warn)}
 pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.78rem;background:var(--grid);border-radius:8px;padding:10px;overflow:auto;max-height:260px;white-space:pre-wrap;word-break:break-all;margin:8px 0}
@@ -72,9 +76,9 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
 <main>
 <header>
   <h1>Bank card + PIN + face: ATM demo</h1>
-  <p>Today a stolen card and PIN are enough to take money from an ATM. Here each customer also has a <b>face template</b>, stored <b>encrypted with a key derived from their PIN</b>. At the ATM the PIN is checked first; only then is the template decrypted and compared with the face in front of the camera.</p>
+  <p>Today a stolen card and PIN are enough to take money from an ATM. Here each customer also has a <b>face template</b>, stored <b>encrypted with a key derived from their PIN</b>. At the ATM the PIN is checked first; as soon as it is accepted the <b>camera opens</b>, a box follows the face and the result is written <b>above the box in real time</b>. There is no photo upload and no snapshot at the ATM, and the customer must <b>blink</b>, so a photo held up to the camera is refused.</p>
   <p>Part of <a href="https://github.com/aiman-alfahad/bank-card-pin-face-authentication">bank-card-pin-face-authentication</a> by <a href="https://github.com/aiman-alfahad">Aiman Al-Fahad</a>. A teaching simulation with public test card numbers, not a real banking system.</p>
-  <div class="note"><b>Privacy:</b> photos are processed only in your browser and are never uploaded. The "bank" lives in this page's memory only: reloading the page deletes every account.</div>
+  <div class="note"><b>Privacy:</b> camera frames and photos are processed only in your browser and are never uploaded or saved. The "bank" lives in this page's memory only: reloading the page deletes every account.</div>
 </header>
 
 <h2 id="branch">1. Bank branch: open an account</h2>
@@ -92,16 +96,16 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
     <div class="status" id="eSt"></div>
   </div>
   <div class="card">
-    <h3>Customer's face</h3>
+    <h3>Customer's face (enrolled by the bank officer)</h3>
     <div class="thumbs" id="fEex"></div>
     <div class="row">
-      <label class="filebtn">Upload photo<input type="file" id="fEfile" accept="image/*"></label>
-      <button type="button" id="fEcam">Use camera</button>
-      <button type="button" id="fEshot" hidden>Take photo</button>
+      <button type="button" id="fEcam">Live camera</button>
+      <button type="button" class="primary" id="fEshot" hidden disabled>Capture face</button>
+      <label class="filebtn" title="Only at the branch, by the bank officer. The ATM never accepts photos.">Bank officer: upload photo<input type="file" id="fEfile" accept="image/*"></label>
     </div>
-    <video id="fEvid" playsinline muted hidden></video>
+    <div class="live" id="fElive" hidden><video id="fEvid" playsinline muted autoplay></video><canvas id="fEov"></canvas><span class="rec">LIVE</span></div>
     <canvas class="cv" id="fEcv" hidden></canvas>
-    <div class="status" id="fEst">Pick an example, upload a photo or use the camera.</div>
+    <div class="status" id="fEst">Enrol the customer's face: live camera, an example portrait, or a photo uploaded by the officer.</div>
   </div>
 </div>
 <div class="card" style="margin-top:12px">
@@ -125,18 +129,21 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
     <div class="keypad" id="aKeys"></div>
   </div>
   <div class="card">
-    <h3>ATM camera</h3>
-    <p class="status" style="margin:0">After a correct PIN, show a face. Each photo is one attempt; after 3 misses the card is blocked.</p>
-    <div class="thumbs" id="fAex"></div>
-    <div class="row">
-      <label class="filebtn">Upload photo<input type="file" id="fAfile" accept="image/*"></label>
-      <button type="button" id="fAcam">Use camera</button>
-      <button type="button" id="fAshot" hidden>Take photo</button>
-      <button type="button" id="aThief">Thief scenario</button>
+    <h3>ATM camera (live only)</h3>
+    <p class="status" style="margin:0">Opens by itself after a correct PIN. No upload, no snapshot: the face is checked on the live video, and you must blink.</p>
+    <div class="live" id="aLive" hidden><video id="aVid" playsinline muted autoplay></video><canvas id="aOv"></canvas><span class="rec">LIVE</span></div>
+    <div class="status" id="aCamSt">The camera is off. Insert the card and enter the PIN first.</div>
+    <div class="row" style="margin-top:6px">
+      <button type="button" id="aRetry" hidden>Retry camera</button>
     </div>
-    <video id="fAvid" playsinline muted hidden></video>
-    <canvas class="cv" id="fAcv" hidden></canvas>
-    <div class="status" id="fAst"></div>
+    <details style="margin-top:6px"><summary>Try the thief scenario</summary>
+      <ol class="steps">
+        <li>Press <b>Quick setup</b> at the branch: the example customer is enrolled with the Obama 2012 portrait and PIN <b>5821</b>.</li>
+        <li>Insert card 4111 **** **** 1111 and type 5821: you now hold the stolen card <i>and</i> PIN.</li>
+        <li>Look at the camera yourself. You are not the customer: "Not matching" appears above your face, and after 3 attempts the card is blocked.</li>
+        <li>Holding up a photo of the customer does not work either: it never blinks ("No blink: photo?").</li>
+      </ol>
+    </details>
     <div class="row" style="margin-top:8px">
       <label class="row" style="gap:6px">face tolerance <input type="range" id="tol" min="0.30" max="0.70" step="0.01" value="0.50"> <output id="tolOut">0.50</output></label>
       <button type="button" id="aUnblock">Branch: unblock card</button>
@@ -168,13 +175,15 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
   <li><b>Wrong PIN</b> = wrong key: the template cannot even be decrypted. 3 wrong PINs block the card.</li>
   <li><b>Stolen database</b>: without the HSM key, nobody can test PINs offline, so no face can be decrypted. (The Python version shows that without an HSM key a 4-digit PIN falls to brute force in minutes.)</li>
   <li><b>Template moved to another card</b>: rejected, because the card ID is part of the encryption (AAD).</li>
-  <li><b>Limits:</b> a printed photo or a video of the customer could fool a plain face check, so a real system adds liveness detection (see <a href="https://github.com/aiman-alfahad/face-anti-spoofing">face-anti-spoofing</a>). The browser face model is a port of dlib's model; its distances are close to, but not the same as, the Python numbers above. This page uses PBKDF2 for the PIN hash because browsers have no scrypt; the Python version uses scrypt.</li>
+  <li><b>Live check:</b> the decision is a vote over several live video frames (4 of the last 5 must agree) and the customer must blink. The blink is found from the 6 landmarks of each eye (eye aspect ratio): it drops when the eyes close and recovers when they open.</li>
+  <li><b>Limits:</b> the blink challenge stops uploaded photos and printed or on-screen photos held up to the camera, but <b>not a video replay</b> of the customer or a 3-D mask. Real systems add presentation-attack detection (see <a href="https://github.com/aiman-alfahad/face-anti-spoofing">face-anti-spoofing</a>). The browser face model is a port of dlib's model; its distances are close to, but not the same as, the Python numbers above. This page uses PBKDF2 for the PIN hash because browsers have no scrypt; the Python version uses scrypt.</li>
 </ul>
 <footer>MIT licence. Example portraits: public domain (Obama 2012, Biden 2021) and CC BY 3.0 (Obama 2009), see <a href="https://github.com/aiman-alfahad/bank-card-pin-face-authentication/blob/main/examples/images/CREDITS.md">credits</a>. Face library: <a href="https://github.com/vladmandic/face-api">@vladmandic/face-api</a> (MIT), bundled locally.</footer>
 </main>
 <script src="data.js"></script>
 <script src="vendor/face-api.js" defer></script>
 <script src="bankcrypto.js"></script>
+<script src="liveness.js"></script>
 <script src="face.js" defer></script>
 <script src="app.js" defer></script>
 </body>
