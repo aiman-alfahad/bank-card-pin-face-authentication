@@ -1,0 +1,4 @@
+# core (cards, PIN hashing, template encryption, bank, ATM, CLI, tests)
+numpy>=1.22
+Pillow>=9.0
+cryptography>=41

@@ -1,0 +1,10 @@
+# The real face encoder: dlib's ResNet model through the face_recognition package.
+# dlib-bin ships prebuilt dlib wheels, so nothing has to be compiled.
+# face_recognition itself must then be installed WITHOUT its dependencies
+# (it would otherwise try to build "dlib" from source):
+#   pip install -r requirements-dlib.txt
+#   pip install --no-deps "face_recognition>=1.4"
+dlib-bin>=19.24
+face_recognition_models>=0.3.0
+setuptools  # only needed by face_recognition < 1.4 (pkg_resources)
+Click>=6.0

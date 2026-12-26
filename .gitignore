@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+node_modules/
+# bank data created by the CLI (PIN hashes, encrypted templates, HSM key)
+bank_data/
+*.key
+audit.jsonl
+# biometric templates
+*.bin
+# model weights for the browser demo (not biometric templates)
+!docs/models/*.bin

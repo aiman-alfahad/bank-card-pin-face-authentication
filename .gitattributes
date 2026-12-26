@@ -1,0 +1,3 @@
+# vendored files, keep unchanged
+docs/vendor/** -text
+docs/models/** binary

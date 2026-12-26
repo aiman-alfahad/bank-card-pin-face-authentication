@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bank-card-pin-face-authentication"
+version = "1.0.0"
+description = "Two-factor ATM authentication simulation: PIN + face template encrypted with a PIN-derived key, evaluated against stolen-card attacks on LFW"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Aiman Al-Fahad", email = "aimantelecom25@gmail.com"}]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.22", "Pillow>=9.0", "cryptography>=41"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Security :: Cryptography",
+  "Topic :: Scientific/Engineering :: Image Recognition",
+]
+
+[project.optional-dependencies]
+dlib = ["dlib-bin>=19.24", "face_recognition_models>=0.3.0", "setuptools"]
+camera = ["opencv-python-headless>=4.5"]
+eval = ["matplotlib>=3.5"]
+
+[project.scripts]
+bankface = "bankface.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/aiman-alfahad/bank-card-pin-face-authentication"
+"Live demo" = "https://aiman-alfahad.github.io/bank-card-pin-face-authentication/"
+
+[tool.setuptools]
+packages = ["bankface"]

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bank card + PIN + face verification: ATM demo</title>
+<meta name="description" content="Open a test bank account with a PIN and a face, then use the ATM: the face template is encrypted with a key derived from the PIN, and after a correct PIN the face must match. Runs entirely in your browser.">
+<meta name="color-scheme" content="light dark">
+<style>
+:root{--bg:#f4f8f5;--card:#fff;--text:#16201a;--muted:#55625a;--border:#d3ddd6;--accent:#1a7f37;--accent2:#116329;--on:#fff;--bad:#cf222e;--warn:#9a6700;--note-bg:#eaf6ee;--note-bd:#9bd3a9;--grid:#e4ebe6;--screen:#0b2e18;--screen-text:#c8f7d4}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--text:#e6edf3;--muted:#9da7b3;--border:#30363d;--accent:#3fb950;--accent2:#2ea043;--on:#04120a;--bad:#f85149;--warn:#d29922;--note-bg:#12261a;--note-bd:#2e6b3d;--grid:#232a31;--screen:#05170c;--screen-text:#9ff0b4}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:16px}
+header h1{font-size:1.6rem;line-height:1.25;margin:.4em 0 .2em}
+header p{margin:.3em 0;color:var(--muted)}
+a{color:var(--accent)}
+h2{font-size:1.25rem;margin:1.6em 0 .5em;padding-bottom:.25em;border-bottom:2px solid var(--accent)}
+h3{font-size:1rem;margin:0 0 .5em}
+.note{background:var(--note-bg);border:1px solid var(--note-bd);border-radius:8px;padding:10px 12px;margin:12px 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media (max-width:780px){.two{grid-template-columns:1fr}}
+button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:700}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:6px;padding:6px 8px;max-width:100%}
+.field{display:flex;flex-direction:column;gap:3px;margin:0 0 10px}
+.field span{font-size:.85rem;color:var(--muted)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+button.thumb{display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px;width:92px;font-size:.72rem;line-height:1.2}
+button.thumb img{width:80px;height:96px;object-fit:cover;border-radius:4px}
+label.filebtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--accent);color:var(--accent);border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600}
+label.filebtn input{position:absolute;width:1px;height:1px;opacity:0}
+.cv{width:100%;max-height:300px;object-fit:contain;border-radius:8px;background:var(--grid);display:block;margin-top:8px}
+.cv[hidden],video[hidden]{display:none}
+video{width:100%;max-height:300px;border-radius:8px;background:#000;margin-top:8px}
+.status{font-size:.88rem;color:var(--muted);min-height:1.3em;margin-top:4px}
+.ok{color:var(--accent)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.78rem;background:var(--grid);border-radius:8px;padding:10px;overflow:auto;max-height:260px;white-space:pre-wrap;word-break:break-all;margin:8px 0}
+/* ATM */
+.atm{background:linear-gradient(160deg,#1f8a43,#0f5a2a);border-radius:16px;padding:14px;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.atm .brand{font-weight:800;letter-spacing:.06em;font-size:.85rem;opacity:.9;margin-bottom:6px}
+.screen{background:var(--screen);color:var(--screen-text);border-radius:10px;padding:12px;min-height:118px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92rem;border:3px solid #07341a}
+.screen .big{font-size:1.15rem;font-weight:700;margin-bottom:4px}
+.screen .dots{font-size:1.6rem;letter-spacing:.3em;min-height:1.4em}
+.screen.ok .big{color:#7dffa0}.screen.bad .big{color:#ff9b9b}
+.keypad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+.keypad button{background:#e9f5ec;color:#0b2e18;border:0;font-size:1.15rem;font-weight:700;padding:12px 0;border-radius:8px}
+.keypad button.k-ok{background:#2ea043;color:#fff}.keypad button.k-clr{background:#f2cc60;color:#3a2a00}.keypad button.k-cancel{background:#e5534b;color:#fff}
+.atm select{width:100%;margin-top:10px}
+.atm .row button{background:#e9f5ec;color:#0b2e18;border:0;font-weight:700}
+.log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.78rem;max-height:220px;overflow:auto;background:var(--grid);border-radius:8px;padding:8px;margin:6px 0}
+.log div{border-bottom:1px dashed var(--border);padding:2px 0}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:10px 0}
+@media (max-width:780px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:10px;text-align:center}
+.stat b{display:block;font-size:1.35rem;font-variant-numeric:tabular-nums}
+.stat span{color:var(--muted);font-size:.8rem}
+.stat.g b{color:var(--accent)}.stat.r b{color:var(--bad)}
+input[type=range]{width:240px;max-width:100%;accent-color:var(--accent)}
+img.fig{width:100%;height:auto;border-radius:8px;border:1px solid var(--border);background:#fff}
+.flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:.86rem}
+.flow span{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:5px 8px}
+.flow em{color:var(--muted);font-style:normal}
+footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Bank card + PIN + face: ATM demo</h1>
+  <p>Today a stolen card and PIN are enough to take money from an ATM. Here each customer also has a <b>face template</b>, stored <b>encrypted with a key derived from their PIN</b>. At the ATM the PIN is checked first; only then is the template decrypted and compared with the face in front of the camera.</p>
+  <p>Part of <a href="https://github.com/aiman-alfahad/bank-card-pin-face-authentication">bank-card-pin-face-authentication</a> by <a href="https://github.com/aiman-alfahad">Aiman Al-Fahad</a>. A teaching simulation with public test card numbers, not a real banking system.</p>
+  <div class="note"><b>Privacy:</b> photos are processed only in your browser and are never uploaded. The "bank" lives in this page's memory only: reloading the page deletes every account.</div>
+</header>
+
+<h2 id="branch">1. Bank branch: open an account</h2>
+<div class="two">
+  <div class="card">
+    <label class="field"><span>Card (public test numbers)</span><select id="eCard"></select></label>
+    <label class="field"><span>Customer name</span><input id="eName" value="Test Customer" maxlength="40"></label>
+    <label class="field"><span>Choose a PIN (4-6 digits)</span><input id="ePin" type="password" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+    <label class="field"><span>Repeat the PIN</span><input id="ePin2" type="password" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+    <div class="status" id="ePinSt"></div>
+    <div class="row">
+      <button type="button" class="primary" id="eEnrol" disabled>Enrol customer</button>
+      <button type="button" id="eQuick">Quick setup: example customer</button>
+    </div>
+    <div class="status" id="eSt"></div>
+  </div>
+  <div class="card">
+    <h3>Customer's face</h3>
+    <div class="thumbs" id="fEex"></div>
+    <div class="row">
+      <label class="filebtn">Upload photo<input type="file" id="fEfile" accept="image/*"></label>
+      <button type="button" id="fEcam">Use camera</button>
+      <button type="button" id="fEshot" hidden>Take photo</button>
+    </div>
+    <video id="fEvid" playsinline muted hidden></video>
+    <canvas class="cv" id="fEcv" hidden></canvas>
+    <div class="status" id="fEst">Pick an example, upload a photo or use the camera.</div>
+  </div>
+</div>
+<div class="card" style="margin-top:12px">
+  <h3>What the bank stored</h3>
+  <p class="status" style="margin:0">No PIN and no readable face: only a PIN hash and the template encrypted with AES-256-GCM. The "HSM key" (a random secret made when this page loaded) never appears in the record.</p>
+  <pre id="eRecord">(no customer enrolled yet)</pre>
+  <button type="button" id="eExport" disabled>Export record (JSON)</button>
+</div>
+
+<h2 id="atm">2. ATM</h2>
+<div class="two">
+  <div class="atm">
+    <div class="brand">GREEN BANK ATM</div>
+    <div class="screen" id="aScreen"><div class="big">Welcome</div><div>Enrol a customer first, then insert the card.</div></div>
+    <select id="aCard" aria-label="card to insert"></select>
+    <div class="row" style="margin-top:8px">
+      <button type="button" id="aInsert">Insert card</button>
+      <button type="button" id="aW100" hidden>Withdraw 100</button>
+      <button type="button" id="aW500" hidden>Withdraw 500</button>
+    </div>
+    <div class="keypad" id="aKeys"></div>
+  </div>
+  <div class="card">
+    <h3>ATM camera</h3>
+    <p class="status" style="margin:0">After a correct PIN, show a face. Each photo is one attempt; after 3 misses the card is blocked.</p>
+    <div class="thumbs" id="fAex"></div>
+    <div class="row">
+      <label class="filebtn">Upload photo<input type="file" id="fAfile" accept="image/*"></label>
+      <button type="button" id="fAcam">Use camera</button>
+      <button type="button" id="fAshot" hidden>Take photo</button>
+      <button type="button" id="aThief">Thief scenario</button>
+    </div>
+    <video id="fAvid" playsinline muted hidden></video>
+    <canvas class="cv" id="fAcv" hidden></canvas>
+    <div class="status" id="fAst"></div>
+    <div class="row" style="margin-top:8px">
+      <label class="row" style="gap:6px">face tolerance <input type="range" id="tol" min="0.30" max="0.70" step="0.01" value="0.50"> <output id="tolOut">0.50</output></label>
+      <button type="button" id="aUnblock">Branch: unblock card</button>
+    </div>
+  </div>
+</div>
+<div class="card" style="margin-top:12px">
+  <h3>Audit log</h3>
+  <div class="log" id="aLog"></div>
+</div>
+
+<h2 id="numbers">3. What the numbers say (real LFW faces)</h2>
+<p>Measured with the Python version (dlib face model) on <span id="dsInfo">LFW</span>. Move the tolerance to see the trade-off. It is the same slider as the ATM's.</p>
+<div class="stats">
+  <div class="stat g"><b id="sGen">-</b><span>real customer gets in<br>(best of 3 photos)</span></div>
+  <div class="stat r"><b id="sThief">-</b><span>thief with stolen card + PIN<br>(best of 3 photos)</span></div>
+  <div class="stat r"><b id="sLook">-</b><span>thief who is the closest lookalike<br>out of 100 strangers</span></div>
+  <div class="stat r"><b id="sCard">-</b><span>thief with the card only<br>(must guess the PIN, 3 tries)</span></div>
+</div>
+<p class="status" id="sNote"></p>
+<div class="two">
+  <img class="fig" src="img/scenarios.png" alt="Chance of getting cash with PIN only vs PIN plus face, for the customer and three kinds of thief">
+  <img class="fig" src="img/acceptance_vs_tolerance.png" alt="Acceptance rate vs face tolerance for customers, thieves and lookalike thieves">
+</div>
+
+<h2 id="how">4. How the face template is saved with the PIN</h2>
+<div class="flow"><span>PIN</span><em>&rarr; PBKDF2 (200,000 rounds) &rarr;</em><span>PIN key</span><em>&rarr; HKDF with the bank's HSM key &rarr;</em><span>AES-256 key</span><em>&rarr; AES-GCM, bound to the card &rarr;</em><span>encrypted 512-byte template</span></div>
+<ul>
+  <li><b>Wrong PIN</b> = wrong key: the template cannot even be decrypted. 3 wrong PINs block the card.</li>
+  <li><b>Stolen database</b>: without the HSM key, nobody can test PINs offline, so no face can be decrypted. (The Python version shows that without an HSM key a 4-digit PIN falls to brute force in minutes.)</li>
+  <li><b>Template moved to another card</b>: rejected, because the card ID is part of the encryption (AAD).</li>
+  <li><b>Limits:</b> a printed photo or a video of the customer could fool a plain face check, so a real system adds liveness detection (see <a href="https://github.com/aiman-alfahad/face-anti-spoofing">face-anti-spoofing</a>). The browser face model is a port of dlib's model; its distances are close to, but not the same as, the Python numbers above. This page uses PBKDF2 for the PIN hash because browsers have no scrypt; the Python version uses scrypt.</li>
+</ul>
+<footer>MIT licence. Example portraits: public domain (Obama 2012, Biden 2021) and CC BY 3.0 (Obama 2009), see <a href="https://github.com/aiman-alfahad/bank-card-pin-face-authentication/blob/main/examples/images/CREDITS.md">credits</a>. Face library: <a href="https://github.com/vladmandic/face-api">@vladmandic/face-api</a> (MIT), bundled locally.</footer>
+</main>
+<script src="data.js"></script>
+<script src="vendor/face-api.js" defer></script>
+<script src="bankcrypto.js"></script>
+<script src="face.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
