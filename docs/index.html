@@ -77,6 +77,8 @@ img.fig{width:100%;height:auto;border-radius:8px;border:1px solid var(--border);
 .stepbar.warn{border-color:var(--warn);color:var(--warn)}
 .stepbar .st-time{font-variant-numeric:tabular-nums;font-size:1.15rem;min-width:3ch;text-align:right}
 .stepbar[hidden],.result[hidden]{display:none}
+.note.slow{background:#fff8c5;border-color:#d4a72c;color:#4d3800;margin:8px 0}
+@media (prefers-color-scheme:dark){.note.slow{background:#3b2f00;border-color:#d29922;color:#f2cc60}}
 .dbg{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);margin-top:4px}
 .result{margin-top:10px;border-radius:12px;padding:14px;border:3px solid var(--border);background:var(--card)}
 .result.ok{border-color:#2ea043;background:var(--note-bg)}
@@ -125,13 +127,14 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
     <h3>Customer's face (enrolled by the bank officer)</h3>
     <div class="thumbs" id="fEex"></div>
     <div class="row">
-      <button type="button" id="fEcam">Live camera</button>
+      <button type="button" class="primary" id="fEcam">Live camera</button>
       <button type="button" class="primary" id="fEshot" hidden disabled>Capture face</button>
       <label class="filebtn" title="Only at the branch, by the bank officer. The ATM never accepts photos.">Bank officer: upload photo<input type="file" id="fEfile" accept="image/*"></label>
     </div>
     <div class="live" id="fElive" hidden><video id="fEvid" playsinline muted autoplay></video><canvas id="fEov"></canvas><span class="rec">LIVE</span></div>
     <canvas class="cv" id="fEcv" hidden></canvas>
     <div class="status" id="fEst">Enrol the customer's face: live camera, an example portrait, or a photo uploaded by the officer.</div>
+    <p class="status" style="margin:6px 0 0"><b>Recommended: “Live camera”.</b> It averages 5 live frames with the same camera and the same face detector as the ATM, so the ATM check matches best. A photo from another camera (different light and pose) can come out further away at the ATM. Enrolling the same card again replaces its old template.</p>
   </div>
 </div>
 <div class="card" style="margin-top:12px">
@@ -156,7 +159,8 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
   </div>
   <div class="card">
     <h3>ATM camera (live only)</h3>
-    <p class="status" style="margin:0">Opens by itself after a correct PIN. No upload, no snapshot: the face is checked on the live video, and you must blink. Each attempt takes at most about 10 seconds; as soon as it is decided the camera turns off and the result is shown below.</p>
+    <p class="status" style="margin:0">Opens by itself after a correct PIN. No upload, no snapshot: the face is checked on the live video, then a liveness step: blink, or on a slow computer close your eyes until the beep and open them. Each attempt is time-boxed (longer on slow computers); as soon as it is decided the camera turns off and the result is shown below.</p>
+    <div class="note slow" id="aSlow" hidden><b>Slow face engine.</b> Your browser is running the face model without the graphics card, so it is slow. In Chrome: Settings → System → turn on “Use graphics acceleration when available”, then restart Chrome.</div>
     <div class="stepbar" id="aStep" hidden><span class="st-text"></span><span class="st-time"></span></div>
     <div class="live" id="aLive" hidden><video id="aVid" playsinline muted autoplay></video><canvas id="aOv"></canvas><span class="rec">LIVE</span></div>
     <div class="status" id="aCamSt">The camera is off. Insert the card and enter the PIN first.</div>
@@ -177,14 +181,15 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
         <li>Press <b>Quick setup</b> at the branch: the example customer is enrolled with the Obama 2012 portrait and PIN <b>5821</b>.</li>
         <li>Insert card 4111 **** **** 1111 and type 5821: you now hold the stolen card <i>and</i> PIN.</li>
         <li>The camera opens by itself. Look at it: you are not the customer, so "NOT MATCHING ✗" appears above your face, the camera turns off and a red REJECTED result is shown. Press "Try again"; after 3 attempts the card is blocked.</li>
-        <li>Holding up a photo of the customer does not work either: it never blinks ("No blink detected").</li>
+        <li>Holding up a photo of the customer does not work either: it never blinks or closes its eyes ("LIVENESS FAILED").</li>
         <li>To see an approval, enrol <i>yourself</i> with "Live camera" at the branch, then use the ATM.</li>
       </ol>
     </details>
     <div class="row" style="margin-top:8px">
-      <label class="row" style="gap:6px">face tolerance <input type="range" id="tol" min="0.30" max="0.70" step="0.01" value="0.50"> <output id="tolOut">0.50</output></label>
+      <label class="row" style="gap:6px">ATM face tolerance <input type="range" id="aTol" min="0.40" max="0.70" step="0.01" value="0.58"> <output id="aTolOut">0.58</output></label>
       <button type="button" id="aUnblock">Branch: unblock card</button>
     </div>
+    <p class="status" id="aTolInfo" style="margin:4px 0 0"></p>
   </div>
 </div>
 <div class="card" style="margin-top:12px">
@@ -193,7 +198,8 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
 </div>
 
 <h2 id="numbers">3. What the numbers say (real LFW faces)</h2>
-<p>Measured with the Python version (dlib face model) on <span id="dsInfo">LFW</span>. Move the tolerance to see the trade-off. It is the same slider as the ATM's.</p>
+<p>Measured with the Python version (dlib face model) on <span id="dsInfo">LFW</span>. Move the tolerance to see the trade-off. These are dlib distances; the browser ATM above uses a slightly different model, with its own tolerance (measured separately on LFW, see the ATM card).</p>
+<p><label class="row" style="gap:6px">dlib tolerance <input type="range" id="tol" min="0.30" max="0.70" step="0.01" value="0.50"> <output id="tolOut">0.50</output></label></p>
 <div class="stats">
   <div class="stat g"><b id="sGen">-</b><span>real customer gets in<br>(best of 3 photos)</span></div>
   <div class="stat r"><b id="sThief">-</b><span>thief with stolen card + PIN<br>(best of 3 photos)</span></div>
@@ -219,6 +225,7 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
 <footer>MIT licence. Example portraits: public domain (Obama 2012, Biden 2021) and CC BY 3.0 (Obama 2009), see <a href="https://github.com/aiman-alfahad/bank-card-pin-face-authentication/blob/main/examples/images/CREDITS.md">credits</a>. Face library: <a href="https://github.com/vladmandic/face-api">@vladmandic/face-api</a> (MIT), bundled locally.</footer>
 </main>
 <script src="data.js"></script>
+<script src="browser_lfw.js"></script>
 <script src="vendor/face-api.js" defer></script>
 <script src="bankcrypto.js"></script>
 <script src="liveness.js"></script>

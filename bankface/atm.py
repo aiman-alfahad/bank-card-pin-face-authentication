@@ -135,7 +135,7 @@ class ATM:
                 status = v.update(False, None, None, t)
             else:
                 dist = None if obs.encoding is None else face_distance(self._template, obs.encoding)
-                status = v.update(True, dist, obs.ear, t)
+                status = v.update(True, dist, obs.ear, t, obs.box)
             if on_frame:
                 on_frame(obs, status)
             if not status.final:
@@ -167,7 +167,7 @@ class ATM:
                          "liveness": "blink OK" if live else "not checked (offline test)"})
         if dist is None and reason in ("", "no face found"):
             self.bank.audit.log("face_not_found", rec.masked, attempt=self.face_attempts, **extra)
-        elif reason and "blink" in reason:
+        elif reason and "liveness" in reason:
             self.bank.audit.log("liveness_failed", rec.masked, attempt=self.face_attempts, reason=reason, **extra)
         else:
             self.bank.audit.log("face_mismatch", rec.masked, attempt=self.face_attempts,

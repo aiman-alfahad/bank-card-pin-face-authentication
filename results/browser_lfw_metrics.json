@@ -1,0 +1,144 @@
+{
+ "tiny_tiny": {
+  "pairs_used": 3000,
+  "pairs_missing_face": 467,
+  "genuine": 1287,
+  "impostor": 1246,
+  "genuine_median": 0.439,
+  "impostor_median": 0.817,
+  "EER": {
+   "t": 0.637,
+   "eer": 1.42
+  },
+  "at": {
+   "0.45": {
+    "FAR": 0,
+    "FRR": 45.38,
+    "acc": 76.94
+   },
+   "0.5": {
+    "FAR": 0,
+    "FRR": 23.39,
+    "acc": 88.12
+   },
+   "0.55": {
+    "FAR": 0,
+    "FRR": 8.55,
+    "acc": 95.66
+   },
+   "0.6": {
+    "FAR": 0.48,
+    "FRR": 2.95,
+    "acc": 98.26
+   },
+   "0.65": {
+    "FAR": 1.93,
+    "FRR": 0.93,
+    "acc": 98.58
+   }
+  },
+  "far_0_1pct": {
+   "t": 0.583,
+   "FRR": 3.96
+  },
+  "far_1pct": {
+   "t": 0.627,
+   "FRR": 1.63
+  }
+ },
+ "ssd_ssd": {
+  "pairs_used": 3000,
+  "pairs_missing_face": 746,
+  "genuine": 1152,
+  "impostor": 1102,
+  "genuine_median": 0.44,
+  "impostor_median": 0.821,
+  "EER": {
+   "t": 0.638,
+   "eer": 1.33
+  },
+  "at": {
+   "0.45": {
+    "FAR": 0,
+    "FRR": 44.7,
+    "acc": 77.15
+   },
+   "0.5": {
+    "FAR": 0,
+    "FRR": 23.61,
+    "acc": 87.93
+   },
+   "0.55": {
+    "FAR": 0,
+    "FRR": 8.51,
+    "acc": 95.65
+   },
+   "0.6": {
+    "FAR": 0.64,
+    "FRR": 2.69,
+    "acc": 98.31
+   },
+   "0.65": {
+    "FAR": 2,
+    "FRR": 1.13,
+    "acc": 98.45
+   }
+  },
+  "far_0_1pct": {
+   "t": 0.578,
+   "FRR": 4.08
+  },
+  "far_1pct": {
+   "t": 0.612,
+   "FRR": 1.82
+  }
+ },
+ "ssd_enrol_tiny_live": {
+  "pairs_used": 3000,
+  "pairs_missing_face": 596,
+  "genuine": 1235,
+  "impostor": 1169,
+  "genuine_median": 0.437,
+  "impostor_median": 0.819,
+  "EER": {
+   "t": 0.64,
+   "eer": 1.62
+  },
+  "at": {
+   "0.45": {
+    "FAR": 0,
+    "FRR": 45.02,
+    "acc": 76.87
+   },
+   "0.5": {
+    "FAR": 0,
+    "FRR": 22.83,
+    "acc": 88.27
+   },
+   "0.55": {
+    "FAR": 0,
+    "FRR": 8.99,
+    "acc": 95.38
+   },
+   "0.6": {
+    "FAR": 0.68,
+    "FRR": 3.16,
+    "acc": 98.04
+   },
+   "0.65": {
+    "FAR": 2.05,
+    "FRR": 1.46,
+    "acc": 98.25
+   }
+  },
+  "far_0_1pct": {
+   "t": 0.583,
+   "FRR": 4.37
+  },
+  "far_1pct": {
+   "t": 0.62,
+   "FRR": 2.11
+  }
+ },
+ "default_tolerance": 0.58
+}

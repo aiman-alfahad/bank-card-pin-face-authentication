@@ -56,9 +56,12 @@
     }).then(function (sealed) {
       rec.sealed = sealed; rec.customer = name || "customer"; rec.status = "active"; rec.reason = ""; rec.pinFailures = 0;
       rec.person = meta && meta.example ? meta.example.person : "upload";
+      rec.source = !meta ? "photo" : meta.source === "camera" ? "live camera, " + (meta.frames || 1) + " frames averaged" :
+        (meta.source === "example" ? "example portrait" : "officer photo") + (meta.detector ? " (" + meta.detector + " detector)" : "");
+      var again = !!bank.records[masked];
       bank.records[masked] = rec;
-      audit("enrolled", masked, rec.customer);
-      $("eSt").textContent = "Enrolled " + masked + " for " + rec.customer + ". Go to the ATM below."; $("eSt").className = "status ok";
+      audit(again ? "re-enrolled (old template replaced)" : "enrolled", masked, rec.customer + " · " + rec.source);
+      $("eSt").textContent = (again ? "Re-enrolled " : "Enrolled ") + masked + " for " + rec.customer + " (" + rec.source + "). Go to the ATM below."; $("eSt").className = "status ok";
       showRecord(rec); refreshCards(masked);
       return rec;
     });
@@ -121,7 +124,7 @@
     if (select) s.value = select;
     if (atm.state === "idle") screen("Welcome", keys.length ? "Choose a card and press “Insert card”." : "Enrol a customer first, then insert the card.");
   }
-  function tol() { return parseFloat($("tol").value); }
+  function tol() { return parseFloat($("aTol").value); }
   function setButtons() {
     var auth = atm.state === "auth";
     $("aW100").hidden = !auth; $("aW500").hidden = !auth;
@@ -206,10 +209,23 @@
     el.querySelector(".st-text").textContent = text || "";
     el.querySelector(".st-time").textContent = secs === null || secs === undefined ? "" : Math.ceil(secs) + " s";
   }
+  function engineName(i) {
+    if (i.backend === "webgl") return "webgl (GPU)";
+    if (i.backend === "wasm") return "wasm" + (i.simd ? " SIMD" : "") + " (no GPU)";
+    if (i.backend === "cpu") return "cpu (slow: no GPU, no WebAssembly)";
+    return i.backend || "loading";
+  }
+  function slowNote() {
+    var i = window.BankFace.info || {}, f = atmCam.fps(), slow = i.backend === "cpu" || i.backend === "wasm" && f > 0 && f < 2;
+    $("aSlow").hidden = !slow;
+    return slow;
+  }
   function debugLine() {
     var i = window.BankFace.info || {}, f = atmCam.fps();
-    $("aDbg").textContent = "face engine: " + (i.backend || "loading") + (i.backend === "cpu" ? " (slow: no GPU)" : "") +
-      " · " + (i.model || "") + (f ? " · " + f.toFixed(1) + " frames/s" : "") + (i.warmupMs ? " · warm-up " + i.warmupMs + " ms" : "");
+    $("aDbg").textContent = "face engine: " + engineName(i) + " · " + (i.model || "") + (f ? " · " + f.toFixed(1) + " frames/s" : "") +
+      (i.frameMs ? " · " + i.frameMs + " ms/frame" : "") + (i.warmupMs ? " · warm-up " + i.warmupMs + " ms" : "") +
+      (verifier ? " · check: " + (verifier.mode === "hold" ? "close-eyes (slow computer)" : "blink") : "");
+    slowNote();
   }
   function warmUp() {
     var w = window.BankFace.warmUp;
@@ -219,6 +235,7 @@
   }
   var atmCam = new window.BankFace.LiveCam({
     wrap: $("aLive"), video: $("aVid"), overlay: $("aOv"), encodeEvery: 1,
+    wantDescriptor: function () { return !verifier || verifier.wantDescriptor(); },
     onStatus: function (m, cls) {
       camStatus(m, cls);
       if (cls === "bad" && atm.state === "face") {
@@ -228,33 +245,52 @@
     },
     onFrame: atmFrame
   });
-  function liveOptions() { return (window.BankDemo && window.BankDemo.liveOptions) || {}; }
+  /* speed of this computer: measured frames/s of the live loop, else the warm-up estimate */
+  function measuredFps() {
+    // the slower of: the last live session's speed and the warm-up estimate (more time is the safe side)
+    var f = atmCam.fps(), i = window.BankFace.info || {}, w = i.frameMs ? 1000 / i.frameMs : 0;
+    if (f > 0 && w > 0) return Math.min(f, w);
+    return f || w;
+  }
+  function liveOptions() {
+    var o = BL.optionsForFps(measuredFps()), extra = (window.BankDemo && window.BankDemo.liveOptions) || {};
+    Object.keys(extra).forEach(function (k) { o[k] = extra[k]; });
+    return o;
+  }
   function newVerifier() { verifier = new BL.LiveVerifier(tol(), liveOptions()); lastState = ""; }
   function attemptText() { return "Attempt " + (atm.faceAttempts + 1) + " of " + MAX_FACE_ATTEMPTS; }
   function startAtmCamera() {
     newVerifier(); $("aRetry").hidden = true; $("aAgain").hidden = true;
     stepBar(attemptText() + " · opening the camera…", null);
     atmCam.start().then(function (ok) {
-      if (ok) { camStatus("Camera on. Look at it; blink when asked.", "ok"); audit("live camera opened", atm.rec ? atm.rec.masked : ""); }
+      if (ok) {
+        camStatus(verifier.mode === "hold" ? "Camera on. Look at it; when asked, close your eyes until the beep, then open them." : "Camera on. Look at it; blink when asked.", "ok");
+        audit("live camera opened", atm.rec ? atm.rec.masked : "", "check: " + verifier.mode + ", time box " + Math.round(verifier.attemptS) + " s");
+        debugLine();
+      }
     });
   }
   function stopAtmCamera() { if (atmCam.running() || !$("aLive").hidden) atmCam.stop(); stepBar(""); }
   $("aRetry").addEventListener("click", function () { if (atm.state === "face") startAtmCamera(); });
   $("aAgain").addEventListener("click", function () { if (atm.state === "face") { clearResult(); startAtmCamera(); } });
   function look(st) {
-    var c = st.state === "verified" ? GREEN : (st.state === "mismatch" || st.state === "timeout" || st.state === "no_blink") ? RED : st.state === "blink" ? AMBER : WHITE;
+    var c = st.state === "verified" ? GREEN : (st.state === "mismatch" || st.state === "timeout" || st.state === "no_blink") ? RED :
+      (st.state === "blink" || st.state === "open_eyes" || st.state === "confirm") ? AMBER : WHITE;
     return { label: st.label, color: c, text: c === RED ? "#fff" : "#06140b" };
   }
   function atmFrame(r) {
     if (atm.state !== "face" || !verifier) return null;
     var face = !!r.box, d = face && r.descriptor ? BC.distance(atm.template, r.descriptor) : null;
     var ear = face && r.leftEye && r.rightEye ? BL.meanEar(r.leftEye, r.rightEye) : null;
-    var st = verifier.update(face, d, ear, r.t);
+    var st = verifier.update(face, d, ear, r.t, r.box || null);
     if (!st.final) {
-      stepBar(attemptText() + " · " + st.step, st.remaining, st.state === "blink" ? "warn" : "");
+      stepBar(attemptText() + " · " + st.step, st.remaining, st.state === "blink" || st.state === "open_eyes" ? "warn" : "");
       if (st.state !== lastState) {
         lastState = st.state;
-        if (st.state === "blink") { screen("Blink now", "Your face matches. Close your eyes briefly, then open them.", ""); camStatus("Face matches: now blink (a photo cannot).", "warn"); }
+        if (st.state === "blink" && verifier.mode === "hold") { screen("Close your eyes", "Your face matches. Close your eyes and keep them closed until you hear the beep, then open them.", ""); camStatus("Face matches: close your eyes until the beep (a photo cannot).", "warn"); }
+        else if (st.state === "open_eyes") { window.BankFace.beep(); screen("Open your eyes", "Eyes closed seen. Open your eyes and look at the camera.", ""); camStatus("Beep: open your eyes now.", "warn"); }
+        else if (st.state === "confirm") camStatus("Liveness OK: confirming it is still you…", "ok");
+        else if (st.state === "blink") { screen("Blink now", "Your face matches. Close your eyes briefly, then open them.", ""); camStatus("Face matches: now blink (a photo cannot).", "warn"); }
         else if (st.state === "checking") camStatus("Checking your face on the live video…");
         else if (st.state === "no_face") camStatus("No face yet: look straight at the camera.");
       }
@@ -290,25 +326,37 @@
   function stamp() { var d = new Date(); return d.toLocaleDateString("en-GB") + " " + d.toTimeString().slice(0, 8); }
 
   function faceOutcome(st) {
-    var rec = atm.rec;
-    atm.faceAttempts++;
+    var rec = atm.rec, hold = verifier && verifier.mode === "hold";
+    var counted = st.state !== "timeout";      // nobody seen / no decision in time: not counted as a failed attempt
+    if (counted) atm.faceAttempts++;
     stepBar("");
-    var left = MAX_FACE_ATTEMPTS - atm.faceAttempts, dtxt = st.distance === null ? "-" : st.distance.toFixed(3) + " (tolerance " + tol().toFixed(2) + ")";
-    var base = [["Card", rec.masked], ["Customer", rec.customer], ["Time", stamp()], ["Face distance", dtxt]];
+    var left = MAX_FACE_ATTEMPTS - atm.faceAttempts, t = tol();
+    var dtxt = st.distance === null ? "- (no decision)" : st.distance.toFixed(3) + (st.distance <= t ? " \u2264 " : " > ") + t.toFixed(2) + (st.distance <= t ? " (match)" : " (no match)");
+    var live = st.ok ? (hold ? "eyes closed + opened: OK" : "blink: OK") : st.state === "no_blink" ? "FAILED: " + (hold ? "eyes not seen closed and open again" : "no blink seen") :
+      st.state === "mismatch" ? "not reached (face did not match)" : "not reached";
+    var i = window.BankFace.info || {}, f = atmCam.fps();
+    var base = [["Card", rec.masked], ["Customer", rec.customer], ["Time", stamp()], ["Face distance", dtxt], ["Tolerance", t.toFixed(2)], ["Liveness", live],
+      ["Template", rec.source || "-"], ["Engine", engineName(i) + (f ? ", " + f.toFixed(1) + " frames/s" : "")]];
     if (st.ok) {
       atm.state = "auth"; atm.template = null;
-      audit("FACE VERIFIED (live, blink seen)", rec.masked, "distance " + st.distance.toFixed(3));
-      showResult("ok", "\u2705 VERIFIED \u2014 access granted", base.concat([["Liveness", "blink OK"], ["Attempt", atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS], ["Camera", "off"]]),
+      audit("FACE VERIFIED (live, " + (hold ? "eyes closed+opened" : "blink") + " seen)", rec.masked, "distance " + st.distance.toFixed(3) + " tol " + t.toFixed(2));
+      showResult("ok", "\u2705 VERIFIED \u2014 access granted", base.concat([["Attempt", atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS], ["Camera", "off"]]),
         "Choose an amount on the ATM.");
-      screen("Face verified", "Live face matches and you blinked. Choose an amount.", "ok");
+      screen("Face verified", "Live face matches and the liveness check passed. Choose an amount.", "ok");
       camStatus("Verified. The camera is now off.", "ok");
       setButtons();
       return;
     }
     var nf = st.reason === "no face found", photo = st.state === "no_blink";
-    var why = photo ? "No blink detected (a photo is not accepted)" : nf ? "No face seen in time" : st.state === "mismatch" ? "Not matching: another person" : "Could not verify in time";
-    audit(nf ? "no face" : photo ? "LIVENESS FAILED (no blink)" : st.state === "mismatch" ? "face MISMATCH" : "face check timed out", rec.masked, st.distance === null ? "" : "distance " + st.distance.toFixed(3));
-    var lines = base.concat([["Reason", why], ["Attempt", atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS], ["Camera", "off"]]);
+    var why = photo ? "LIVENESS FAILED: " + (hold ? "eyes not closed and reopened" : "No blink detected") + " (a photo is not accepted)" : nf ? "No face seen in time" :
+      st.state === "mismatch" ? "FACE MISMATCH: distance " + st.distance.toFixed(3) + " > " + t.toFixed(2) : "Could not verify in time";
+    audit(nf ? "no face (not counted)" : photo ? "LIVENESS FAILED (" + (hold ? "eyes not closed" : "no blink") + ")" : st.state === "mismatch" ? "face MISMATCH" : "face check timed out (not counted)",
+      rec.masked, (st.distance === null ? "" : "distance " + st.distance.toFixed(3)) + " tol " + t.toFixed(2));
+    var advice = "";
+    if (photo) advice = hold ? "Tip: close your eyes fully and keep them closed until the beep (about 2-4 s), then open them." : "Tip: blink once, clearly, while looking at the camera.";
+    else if (st.state === "mismatch") advice = "If this is really you: face the camera in good, even light, or re-enrol at the branch with \u201cLive camera\u201d (same camera as the ATM).";
+    if (slowNote() && (photo || !counted)) advice += " Your browser runs the face model without the graphics card (slow).";
+    var lines = base.concat([["Reason", why], ["Attempt", counted ? atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS : "not counted (no decision)"], ["Camera", "off"]]);
     if (left <= 0) {
       rec.status = "blocked";
       rec.reason = photo ? "PIN correct but no live face (photo?): suspected stolen card and PIN" : "PIN correct but face not verified: suspected stolen card and PIN";
@@ -318,7 +366,7 @@
       eject(["DENIED: card blocked", "The PIN was correct but " + w2 + " 3 times. The bank has been alerted.", "bad"]);
       return;
     }
-    showResult("bad", "\u274c REJECTED \u2014 " + why, lines, left + " attempt" + (left > 1 ? "s" : "") + " left. Press \u201cTry again\u201d to reopen the camera.");
+    showResult("bad", "\u274c REJECTED \u2014 " + why, lines, left + " attempt" + (left > 1 ? "s" : "") + " left. Press \u201cTry again\u201d to reopen the camera." + (advice ? " " + advice : ""));
     screen("Face not verified", why + ". Attempt " + atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS + ": " + left + " attempt" + (left > 1 ? "s" : "") + " left.", "bad");
     camStatus(why + ". The camera is off.", "bad");
     $("aAgain").hidden = false; $("aAgain").textContent = "Try again (" + left + " left)";
@@ -348,7 +396,7 @@
     return (100 * x).toFixed(x < 0.01 ? 3 : 1) + "%";
   }
   function renderNumbers() {
-    var t = tol();
+    var t = parseFloat($("tol").value);   // dlib tolerance (section 3), separate from the ATM's
     $("tolOut").textContent = t.toFixed(2);
     if (!R) return;
     var i = Math.round((t - R.tolerances[0]) / 0.01);
@@ -363,6 +411,20 @@
   }
   if (R) $("dsInfo").textContent = R.dataset.images.toLocaleString("en") + " photos of " + R.dataset.people.toLocaleString("en") + " people (LFW)";
   $("tol").addEventListener("input", renderNumbers);
+  /* ATM tolerance: browser-model numbers measured on LFW (docs/browser_lfw.js) */
+  var BR = window.BROWSER_LFW || null;
+  function renderAtmTol() {
+    var t = tol();
+    $("aTolOut").textContent = t.toFixed(2);
+    if (!BR) { $("aTolInfo").textContent = ""; return; }
+    var i = Math.max(0, Math.min(BR.tolerances.length - 1, Math.round((t - BR.tolerances[0]) / 0.01)));
+    $("aTolInfo").textContent = "Browser face model on LFW (" + BR.genuine.toLocaleString("en") + " same-person and " + BR.impostor.toLocaleString("en") +
+      " different-person photo pairs) at " + t.toFixed(2) + ": the real person is rejected on " + pct(BR.frr[i]) + " of single comparisons, a stranger accepted on " +
+      pct(BR.far[i]) + ". Default " + BR.default.toFixed(2) + " (" + BR.default_reason + ").";
+  }
+  if (BR) { $("aTol").value = BR.default.toFixed(2); }
+  $("aTol").addEventListener("input", renderAtmTol);
+  renderAtmTol();
   renderNumbers();
   refreshCards();
   setButtons();

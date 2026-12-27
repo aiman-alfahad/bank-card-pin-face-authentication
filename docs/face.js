@@ -13,21 +13,56 @@
   var modelsPromise = null, ssdPromise = null, warmPromise = null;
   /* Live loop settings: TinyFaceDetector at a modest input size is ~10x lighter than SSD MobileNet. */
   var LIVE = { inputSize: 320, scoreThreshold: 0.45 };
-  var info = { backend: "", model: "tiny face detector " + LIVE.inputSize };
+  var PHOTO = { inputSize: 416, scoreThreshold: 0.4 };   // enrolment photos: the SAME tiny detector as the ATM
+  var ENROL_FRAMES = 5;                                  // live enrolment averages this many good frames
+  var info = { backend: "", model: "tiny face detector " + LIVE.inputSize, frameMs: 0 };
+  function setLiveSize(n) { if (LIVE.inputSize !== n) { LIVE.inputSize = n; info.model = "tiny face detector " + n; } }
+  /* short beep (eyes-closed step: "you can open your eyes now") */
+  var actx = null;
+  function beep() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      actx = actx || new AC();
+      var o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15; o.connect(g); g.connect(actx.destination);
+      o.start(); o.stop(actx.currentTime + 0.25);
+    } catch (e) { /* no audio */ }
+  }
   function now() { return (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000; }
 
-  /* GPU first (WebGL); the CPU engine is the slow fallback. */
+  /* Which GPU does WebGL use? A software renderer (SwiftShader, llvmpipe...) is slower than WASM. */
+  function webglRenderer() {
+    try {
+      var c = document.createElement("canvas"), gl = c.getContext && (c.getContext("webgl2") || c.getContext("webgl"));
+      if (!gl) return null;
+      var ext = gl.getExtension("WEBGL_debug_renderer_info");
+      return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || "");
+    } catch (e) { return null; }
+  }
+  function softwareGl(r) { return /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/i.test(r || ""); }
+  /* Engine order: GPU (WebGL) -> WebAssembly (SIMD, vendored .wasm files) -> plain JavaScript CPU (slowest).
+     WebGL is skipped when the browser has no real GPU (software renderer, or WebGL not available). */
   function pickBackend(fa) {
-    var order = ["webgl", "cpu"], i = 0;   // (the WASM engine would need extra binaries that are not bundled)
+    var r = webglRenderer(), order = [];
+    info.renderer = r || "";
+    if (r && !softwareGl(r)) order.push("webgl");
+    order.push("wasm", "cpu");
+    try { if (fa.tf.setWasmPaths) fa.tf.setWasmPaths("vendor/"); } catch (e) { /* already set */ }
+    var i = 0;
     function next() {
       if (i >= order.length) return Promise.resolve(false);
       var b = order[i++];
       if (fa.tf.findBackendFactory && !fa.tf.findBackendFactory(b)) return next();   // not bundled
-      return Promise.resolve(fa.tf.setBackend(b)).catch(function () { return false; })
+      return Promise.resolve().then(function () { return fa.tf.setBackend(b); }).catch(function () { return false; })
         .then(function (ok) { return ok ? fa.tf.ready().then(function () { return true; }, function () { return false; }) : false; })
         .then(function (ok) { return ok ? true : next(); });
     }
-    return next().then(function () { info.backend = fa.tf.getBackend ? fa.tf.getBackend() : ""; });
+    return next().then(function () {
+      info.backend = fa.tf.getBackend ? fa.tf.getBackend() : "";
+      if (info.backend === "wasm" && fa.tf.env) {
+        return Promise.resolve(fa.tf.env().getAsync("WASM_HAS_SIMD_SUPPORT")).then(function (v) { info.simd = !!v; }, function () {});
+      }
+    });
   }
 
   /* Live models (detector + landmarks + descriptor). SSD is loaded only for photos at the branch. */
@@ -68,6 +103,15 @@
       }).then(function (r) {
         if (r && r[0] && r[0].dispose) try { r[0].dispose(); } catch (e) { /* ignore */ }
         info.warmupMs = Math.round((now() - t0) * 1000);
+        // second, timed run = estimated cost of one live frame (detector + landmarks + descriptor)
+        var t1 = now();
+        return Promise.resolve(fa.detectSingleFace(x, new fa.TinyFaceDetectorOptions({ inputSize: LIVE.inputSize, scoreThreshold: 0.99 })))
+          .then(function () { return Promise.all([fa.nets.faceLandmark68Net.detectLandmarks(x), fa.nets.faceRecognitionNet.computeFaceDescriptor(x)]); })
+          .then(function (r2) {
+            if (r2 && r2[0] && r2[0].dispose) try { r2[0].dispose(); } catch (e) { /* ignore */ }
+            info.frameMs = Math.round((now() - t1) * 1000);
+            if (info.frameMs > 500) setLiveSize(224);    // slow engine: lighter detector input
+          });
       }).catch(function () { /* warm-up is only an optimisation */ }).then(function () { x.dispose(); });
     }).catch(function (e) { warmPromise = null; throw e; });
     return warmPromise;
@@ -130,11 +174,12 @@
     }
     function tick(g) {
       if (!running || g !== gen) return;      // stopped, or an older loop after a restart
-      var want = (n % (opts.encodeEvery || 1)) === 0, started = Date.now();
+      var want = opts.wantDescriptor ? !!opts.wantDescriptor() : (n % (opts.encodeEvery || 1)) === 0, started = Date.now();
       Promise.resolve(window.BankFace.detectLive(opts.video, want)).then(function (res) {
         if (!running || g !== gen || res === undefined) return;     // stopped, or video not ready yet
         n++; frames++;
         var ms = Date.now() - started; times.push(ms); if (times.length > 20) times.shift();
+        if (times.length >= 3 && self.fps() < 2) setLiveSize(224);   // slow: lighter detector input
         if (res === null) res = { box: null };
         if (res.t === undefined) res.t = now();
         self.last = res;
@@ -221,9 +266,16 @@
       busy = true;
       var c = toCanvas(src, w, h);
       status("Looking for a face…");
-      return loadSsd(status).then(function () {
+      /* the SAME tiny detector as the live ATM check, so enrolment and ATM crops match; SSD only as a fallback */
+      return loadModels(status).then(function () {
         var fa = window.faceapi;
-        return fa.detectAllFaces(c, new fa.SsdMobilenetv1Options({ minConfidence: 0.5 })).withFaceLandmarks().withFaceDescriptors();
+        return fa.detectAllFaces(c, new fa.TinyFaceDetectorOptions(PHOTO)).withFaceLandmarks().withFaceDescriptors();
+      }).then(function (res) {
+        if (res && res.length) { meta.detector = "tiny"; return res; }
+        return loadSsd(status).then(function () {
+          var fa = window.faceapi; meta.detector = "ssd";
+          return fa.detectAllFaces(c, new fa.SsdMobilenetv1Options({ minConfidence: 0.5 })).withFaceLandmarks().withFaceDescriptors();
+        });
       }).then(function (res) {
         busy = false;
         if (!res.length) { status("No face found in this photo. Use a clear, front-facing photo with good light.", "bad"); onFace(null, meta); return null; }
@@ -235,17 +287,23 @@
         return res[best].descriptor;
       }).catch(function (e) { busy = false; status("Error: " + e.message, "bad"); return null; });
     }
-    var good = null;
+    var good = null, grab = null;   // grab: frames being collected for the averaged template
     var cam = new LiveCam({
       wrap: $(p + "live"), video: $(p + "vid"), overlay: $(p + "ov"), encodeEvery: 1,
       onStatus: status,
       onFrame: function (r) {
         good = null;
-        if (!r.box) { $(p + "shot").disabled = true; status("No face: look at the camera."); return { label: "No face", color: "#e5534b" }; }
-        if (r.count > 1) { $(p + "shot").disabled = true; status("Only one person in front of the camera, please.", "warn"); return { label: r.count + " faces: one person only", color: "#d29922" }; }
+        if (!r.box) { $(p + "shot").disabled = true; status(grab ? "Face lost: look at the camera (capture restarted)." : "No face: look at the camera."); if (grab) grab = []; return { label: "No face", color: "#e5534b" }; }
+        if (r.count > 1) { $(p + "shot").disabled = true; status("Only one person in front of the camera, please.", "warn"); if (grab) grab = []; return { label: r.count + " faces: one person only", color: "#d29922" }; }
         if (r.descriptor) good = r;
+        if (grab && r.descriptor) {
+          grab.push(r);
+          if (grab.length >= ENROL_FRAMES) { var g = grab; grab = null; finishCapture(g); return null; }
+          status("Capturing " + grab.length + " / " + ENROL_FRAMES + "… keep looking at the camera.", "ok");
+          return { label: "Capturing " + grab.length + "/" + ENROL_FRAMES, color: "#f2cc60" };
+        }
         $(p + "shot").disabled = !good;
-        status("1 face found. Press “Capture face” to enrol it.", "ok");
+        status("1 face found. Press “Capture face”: " + ENROL_FRAMES + " live frames are averaged into the template.", "ok");
         return { label: "1 face \u2713", color: "#2ea043" };
       }
     });
@@ -270,13 +328,26 @@
       img.src = url;
     }
     function toggleCam() {
+      grab = null;
       if (cam.running()) { cam.stop(); camUi(false); return; }
       $(p + "cv").hidden = true; self.lastExample = null;
       cam.start().then(function (ok) { camUi(ok); });
     }
     function capture() {
-      if (!good) return;
-      var r = good, v = $(p + "vid"), c = $(p + "cv");
+      if (!good || grab) return;
+      grab = []; $(p + "shot").disabled = true;
+      status("Capturing… keep looking at the camera.", "ok");
+    }
+    /* average of several live descriptors (same tiny-detector pipeline as the ATM) = a steadier template */
+    function averageDescriptors(list) {
+      var m = new Float32Array(128);
+      list.forEach(function (r) { for (var i = 0; i < 128; i++) m[i] += r.descriptor[i] / list.length; });
+      var spread = 0;
+      list.forEach(function (r) { var s2 = 0; for (var i = 0; i < 128; i++) { var d = r.descriptor[i] - m[i]; s2 += d * d; } spread = Math.max(spread, Math.sqrt(s2)); });
+      return { descriptor: m, spread: spread };
+    }
+    function finishCapture(list) {
+      var avg = averageDescriptors(list), r = list[list.length - 1], v = $(p + "vid"), c = $(p + "cv");
       if (v.videoWidth) {
         var s = Math.min(1, MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
         c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
@@ -285,8 +356,8 @@
         c.hidden = false;
       }
       cam.stop(); camUi(false);
-      status("Face captured from the live camera.", "ok");
-      onFace(r.descriptor, { source: "camera" });
+      status("Face captured from the live camera: " + list.length + " frames averaged (largest difference from the average " + avg.spread.toFixed(2) + ").", "ok");
+      onFace(avg.descriptor, { source: "camera", frames: list.length, spread: avg.spread, detector: "tiny" });
     }
     EXAMPLES.forEach(function (e) {
       var b = document.createElement("button");
@@ -302,5 +373,6 @@
   }
 
   window.BankFace = { EnrolSlot: EnrolSlot, LiveCam: LiveCam, EXAMPLES: EXAMPLES, loadModels: loadModels, loadSsd: loadSsd,
-    warmUp: warmUp, info: info, LIVE: LIVE, detectLive: detectLive, cameraError: cameraError };
+    warmUp: warmUp, info: info, LIVE: LIVE, PHOTO: PHOTO, ENROL_FRAMES: ENROL_FRAMES, detectLive: detectLive, cameraError: cameraError,
+    beep: beep, webglRenderer: webglRenderer, softwareGl: softwareGl, setLiveSize: setLiveSize };
 })();

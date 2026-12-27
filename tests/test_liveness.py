@@ -135,7 +135,7 @@ class TestLiveVerifier(unittest.TestCase):
         self.assertEqual(sts[-1].state, "no_blink")
         self.assertFalse(sts[-1].ok)
         self.assertIn("blink", sts[-1].reason)
-        self.assertEqual(sts[-1].label, "No blink detected")
+        self.assertEqual(sts[-1].label, "LIVENESS FAILED: no blink")
         self.assertLessEqual(sts[-1].distance, 0.5)            # the face matched: only liveness failed
 
     def test_impostor_is_denied_quickly(self):
@@ -302,3 +302,70 @@ class TestLiveCLI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSlowComputerLiveness(unittest.TestCase):
+    """v1.3.0: 0.3 analysed frames/s (CPU engine): held close-eyes challenge, longer time box,
+    confirming frame, distinct liveness vs mismatch results."""
+
+    def drive(self, dists, eyes, fps, tol=0.5, boxes=None, **kw):
+        from bankface.liveness import options_for_fps
+        opts = options_for_fps(fps)
+        opts.update(kw)
+        v = LiveVerifier(tol, **opts)
+        sts = []
+        for i, (d, h) in enumerate(zip(dists, eyes)):
+            box = boxes[i] if boxes else None
+            ear = None if h is None else 2 * h / 3
+            sts.append(v.update(h is not None, d, ear, i / fps, box))
+            if sts[-1].final:
+                break
+        return v, sts
+
+    def test_options_for_fps(self):
+        from bankface.liveness import options_for_fps
+        slow, fast = options_for_fps(0.3), options_for_fps(10)
+        self.assertEqual(slow["mode"], "hold")
+        self.assertEqual(slow["attempt_s"], 25.0)
+        self.assertEqual(slow["blink_timeout_s"], 20.0)
+        self.assertEqual(fast["mode"], "blink")
+        self.assertEqual(fast["attempt_s"], 10.0)
+
+    def test_genuine_at_03_fps_is_verified_with_hold_challenge(self):
+        _, sts = self.drive([0.41] * 6, [OPEN, OPEN, OPEN, CLOSED, OPEN, OPEN], 0.3)
+        states = [s.state for s in sts]
+        self.assertEqual(states[-1], "verified", states)
+        self.assertIn("open_eyes", states)
+        self.assertIn("confirm", states)
+
+    def test_static_photo_at_03_fps_fails_liveness(self):
+        _, sts = self.drive([0.41] * 30, [OPEN] * 30, 0.3)
+        self.assertEqual(sts[-1].state, "no_blink")
+        self.assertTrue(sts[-1].label.startswith("LIVENESS FAILED"))
+        self.assertIn("liveness failed", sts[-1].reason)
+        self.assertLessEqual(len(sts), 12)
+
+    def test_mismatch_is_distinct_and_gives_distance(self):
+        _, sts = self.drive([0.57] * 6, [OPEN] * 6, 10)
+        self.assertEqual(sts[-1].state, "mismatch")
+        self.assertIn("distance 0.570 > 0.50", sts[-1].reason)
+        self.assertNotIn("liveness", sts[-1].reason)
+
+    def test_descriptor_only_until_match_then_once_to_confirm(self):
+        v = LiveVerifier(0.5)
+        for i in range(3):
+            v.update(True, 0.39, 0.30, i * 0.1)
+        self.assertFalse(v.want_descriptor())
+        for i, h in enumerate([OPEN, CLOSED, OPEN]):
+            v.update(True, None, 2 * h / 3, 0.3 + i * 0.1)
+        self.assertTrue(v.want_descriptor())
+        self.assertEqual(v.update(True, 0.83, 0.30, 0.7).state, "mismatch")   # another face at confirmation
+
+    def test_face_jump_resets_match(self):
+        a, b = (100, 250, 250, 100), (100, 550, 250, 400)
+        v = LiveVerifier(0.5)
+        for i in range(3):
+            v.update(True, 0.39, 0.30, i * 0.1, a)
+        self.assertFalse(v.want_descriptor())
+        v.update(True, None, 0.30, 0.3, b)
+        self.assertTrue(v.want_descriptor())

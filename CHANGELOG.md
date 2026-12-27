@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.3.0 (2026-12-27)
+
+Real-browser test on a Windows PC without a usable GPU (Chrome, engine `cpu`, 0.3-0.4 analysed
+frames/s): the genuine customer, enrolled from his own photo, was rejected 3 times
+(distances 0.572, 0.636, 0.541 at tolerance 0.50) and his card was blocked. Three causes, all fixed:
+
+* **Too slow without a GPU.** The plain-JavaScript `cpu` engine needs ~5 s per frame for detector +
+  landmarks + descriptor. Now the engine order is WebGL (real GPU) -> **WebAssembly with SIMD**
+  -> cpu. The WebAssembly binaries of TensorFlow.js 4.22.0 (`tfjs-backend-wasm.wasm`,
+  `tfjs-backend-wasm-simd.wasm`, Apache-2.0) are vendored in `docs/vendor`; WebGL is skipped when the
+  browser only has a software renderer (SwiftShader, llvmpipe). Measured in Node on the same
+  bundle (640x480 frame): cpu 5123 ms vs wasm 107 ms per full frame (tiny 320 + landmarks +
+  descriptor); tiny detector alone 3242 vs 59 ms. When the engine is still slow, the detector
+  input drops to 224 px and the descriptor is computed only until the face is matched (then only the
+  cheaper landmarks, for the eyes) and once more to confirm. A yellow note at the ATM explains how to
+  turn on graphics acceleration in Chrome when the `cpu` engine is in use.
+* **Enrolment and ATM crops did not match.** Photo enrolment used SSD MobileNet, the ATM the tiny
+  detector. Now photos are enrolled with the **same tiny detector** (SSD only as a fallback), and
+  **live-camera enrolment averages 5 live frames** with the ATM's own pipeline; it is the recommended
+  way and labelled so. Enrolling a card again replaces its template (re-enrolment).
+* **The tolerance was calibrated for dlib, not for the browser model.** Measured the browser model itself on LFW (live pipeline, 1,287 same-person and 1,246
+  different-person pairs): at 0.50 it rejected 23.4% of real people; EER 1.4% at 0.637. The ATM now has its own tolerance,
+  default **0.58** (FRR 4.1%, 1 of 1,246 strangers accepted = 0.08%), shown with the measured numbers under the ATM
+  slider. The dlib slider in section 3 is separate (its numbers are dlib's).
+* **Liveness at low frame rates:** below 3 analysed frames/s the blink is replaced by a held
+  challenge, "close your eyes until the beep, then open them", with a time box sized to the measured
+  speed (at least ~6 analysed frames for the liveness step, up to 20 s; attempt up to 25 s). After the
+  liveness step one more matching frame of the same face is required, and a face that jumps to
+  another place in the picture restarts the check (a matched photo cannot hand over to a live
+  accomplice). Same rules in Python (`HoldEyesDetector`, `options_for_fps`, `LiveVerifier(mode=...)`).
+* **Clear results:** a face mismatch (`FACE MISMATCH: distance 0.572 > 0.50`) is now labelled
+  differently from a liveness failure (`LIVENESS FAILED: no blink` / `eyes not closed`). Every receipt
+  shows the distance, the tolerance, the liveness result, how the template was enrolled and the face
+  engine with its frames/s, plus advice. "No face seen in time" is no longer counted as a failed attempt;
+  mismatches and liveness failures still are (3 -> card blocked).
+* Tests: 63 Python tests (new: hold challenge at 0.3 frames/s, static photo, distinct mismatch / liveness
+  results, descriptor only until the match, confirming frame, face jump); 100 browser checks (new: engine
+  order with a fake TF.js, live enrolment averaging 5 frames, close-eyes path with beep and slow-engine note,
+  mismatch receipt with distance, ATM tolerance from the LFW measurement, photo enrolment with the tiny
+  detector on the real portraits: Obama 0.413, Biden 0.823).
+
 ## 1.2.0 (2026-12-27)
 
 The live check is now fast, time-boxed and always ends with a clear, final result.
