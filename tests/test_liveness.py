@@ -81,10 +81,29 @@ class TestBlink(unittest.TestCase):
         self.assertEqual(sum(self.feed(STATIC)[1]), 0)
 
     def test_eyes_closed_too_long_is_not_a_blink(self):
-        self.assertEqual(sum(self.feed([OPEN] * 5 + [CLOSED] * 20 + [OPEN] * 5)[1]), 0)
+        # 3 s with closed eyes (> max_closed_s = 2.5 s): covered eyes, not a blink
+        self.assertEqual(sum(self.feed([OPEN] * 5 + [CLOSED] * 30 + [OPEN] * 5)[1]), 0)
 
     def test_losing_the_face_cancels_a_half_blink(self):
         self.assertEqual(sum(self.feed([OPEN] * 5 + [CLOSED] + [None] + [OPEN] * 5)[1]), 0)
+
+    def test_single_low_frame_at_low_frame_rate(self):
+        # 2 frames per second (slow computer): one closed frame between open ones is a blink
+        det = BlinkDetector()
+        hits = [det.update(2 * h / 3, i * 0.5) for i, h in enumerate([OPEN, OPEN, OPEN, CLOSED, OPEN, OPEN])]
+        self.assertEqual(sum(hits), 1)
+
+    def test_partial_blink_relative_to_baseline(self):
+        # a webcam rarely sees fully closed eyes: a 30 % dip below the person's own open level counts
+        det = BlinkDetector()
+        hits = [det.update(e, i / FPS) for i, e in enumerate([0.30, 0.31, 0.29, 0.30, 0.21, 0.30, 0.30])]
+        self.assertEqual(sum(hits), 1)
+
+    def test_landmark_noise_is_not_a_blink(self):
+        r = np.random.default_rng(0)
+        det = BlinkDetector()
+        hits = [det.update(0.30 + r.uniform(-0.02, 0.02), i / FPS) for i in range(200)]
+        self.assertEqual(sum(hits), 0)
 
     def test_needs_open_eyes_first(self):
         # closed eyes from the start give no baseline, so no blink can be counted
@@ -106,22 +125,24 @@ class TestLiveVerifier(unittest.TestCase):
         _, sts = self.run_frames(frames(ALICE, BLINK))
         self.assertEqual(sts[-1].state, "verified")
         self.assertTrue(sts[-1].ok)
-        self.assertIn("Verified", sts[-1].label)
+        self.assertIn("VERIFIED", sts[-1].label)
+        self.assertEqual(sts[-1].step, "Result")
         self.assertIn("blink", [s.state for s in sts])          # it asked for the blink first
         self.assertLess(sts[-1].distance, 0.5)
 
     def test_photo_without_blink_is_refused(self):
         _, sts = self.run_frames(frames(ALICE, STATIC))
-        self.assertEqual(sts[-1].state, "timeout")
+        self.assertEqual(sts[-1].state, "no_blink")
         self.assertFalse(sts[-1].ok)
         self.assertIn("blink", sts[-1].reason)
+        self.assertEqual(sts[-1].label, "No blink detected")
         self.assertLessEqual(sts[-1].distance, 0.5)            # the face matched: only liveness failed
 
     def test_impostor_is_denied_quickly(self):
         _, sts = self.run_frames(frames(BOB, BLINK))
         self.assertEqual(sts[-1].state, "mismatch")
-        self.assertEqual(len(sts), 5)                           # decided after the 5-frame window
-        self.assertIn("Not matching", sts[-1].label)
+        self.assertEqual(len(sts), 3)                           # decided after the 3-frame window
+        self.assertIn("NOT MATCHING", sts[-1].label)
 
     def test_impostor_who_blinks_is_still_denied(self):
         _, sts = self.run_frames(frames(BOB, [CLOSED, OPEN] * 10))
@@ -129,7 +150,7 @@ class TestLiveVerifier(unittest.TestCase):
 
     def test_one_bad_frame_does_not_deny(self):
         obs = frames(ALICE, BLINK)
-        obs[3].encoding = BOB.copy()                            # 4 of 5 still match
+        obs[3].encoding = BOB.copy()                            # 2 of the last 3 still match
         _, sts = self.run_frames(obs)
         self.assertEqual(sts[-1].state, "verified")
 
@@ -142,6 +163,28 @@ class TestLiveVerifier(unittest.TestCase):
     def test_skipped_descriptors(self):
         # descriptor only every 3rd frame (to keep the video smooth): still verified
         _, sts = self.run_frames(frames(ALICE, [OPEN] * 16 + [CLOSED] * 2 + [OPEN] * 10, encode_every=3))
+        self.assertEqual(sts[-1].state, "verified")
+
+    def test_every_attempt_ends_in_time(self):
+        # whatever happens, the attempt is decided within attempt_s (+ min_blink_s if the face matched late)
+        for eyes, person in [([None] * 300, ALICE), (STATIC * 3, ALICE), ([OPEN] * 300, ALICE)]:
+            v, sts = self.run_frames(frames(person, eyes), attempt_s=8)
+            self.assertTrue(sts[-1].final)
+            self.assertLessEqual(len(sts) / FPS, 8 + 3 + 0.2)
+
+    def test_countdown(self):
+        _, sts = self.run_frames(frames(ALICE, [None] * 50 + STATIC))
+        rem = [s.remaining for s in sts]
+        self.assertAlmostEqual(rem[0], 10.0, places=6)
+        self.assertTrue(all(a >= b for a, b in zip(rem, rem[1:])))
+        self.assertEqual(rem[-1], 0.0)
+        self.assertIn("Step 1", sts[0].step)
+        self.assertIn("Step 2", [s.step for s in sts if s.state == "blink"][0])
+
+    def test_late_match_still_gets_time_to_blink(self):
+        # face appears after 9 s of a 10 s attempt: it still gets min_blink_s = 3 s for the blink
+        obs = frames(ALICE, [None] * 90 + [OPEN] * 20 + [CLOSED] + [OPEN] * 3)
+        _, sts = self.run_frames(obs)
         self.assertEqual(sts[-1].state, "verified")
 
     def test_parameters(self):
@@ -165,7 +208,9 @@ class TestATMLive(unittest.TestCase):
         s = self.atm.verify_live(iter(frames(ALICE, BLINK)), on_frame=lambda o, st: seen.append(st.label))
         self.assertTrue(s.ok, s.message)
         self.assertIn("live", s.message)
-        self.assertTrue(any(l.startswith("Blink") for l in seen))
+        self.assertTrue(any("now blink" in l for l in seen))
+        self.assertEqual(s.details["liveness"], "blink OK")
+        self.assertEqual(s.details["attempt"], 1)
         self.assertEqual(self.atm.withdraw(100).code, "approved")
         self.assertIsNone(self.atm._template)
 
@@ -186,7 +231,7 @@ class TestATMLive(unittest.TestCase):
 
     def test_failed_attempt_then_success(self):
         self.to_face_step()
-        obs = frames(BOB, [OPEN] * 5) + frames(ALICE, BLINK, t0=0.5)
+        obs = frames(BOB, [OPEN] * 3) + frames(ALICE, BLINK, t0=0.3)
         s = self.atm.verify_live(iter(obs))
         self.assertTrue(s.ok)
         self.assertEqual(self.atm.face_attempts, 2)
@@ -239,14 +284,20 @@ class TestLiveCLI(unittest.TestCase):
                 FakeCamera.script = frames(ALICE, BLINK)
                 code, out = self.run_cli("atm", "--bank", bank, "--card", PAN, "--pin", PIN, "--headless")
                 self.assertEqual(code, 0, out)
-                self.assertIn("Blink to confirm", out)
+                self.assertIn("now blink", out)
                 self.assertIn("Face verified live", out)
+                self.assertIn("VERIFIED - access granted", out)
+                self.assertIn("liveness   blink OK", out)
+                self.assertIn("Camera off.", out)
+                self.assertLess(out.index("Camera off."), out.index("VERIFIED - access granted"))
                 self.assertNotIn("offline test mode", out)
                 FakeCamera.script = frames(ALICE, STATIC * 3)       # a photo held up to the camera
                 code, out = self.run_cli("atm", "--bank", bank, "--card", PAN, "--pin", PIN, "--headless")
                 self.assertEqual(code, 1, out)
                 self.assertIn("no blink", out)
                 self.assertIn("blocked", out)
+                self.assertIn("REJECTED - card blocked", out)
+                self.assertIn("attempt 3 of 3", out)
 
 
 if __name__ == "__main__":

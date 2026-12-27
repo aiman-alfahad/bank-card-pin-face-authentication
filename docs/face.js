@@ -10,20 +10,36 @@
     { key: "obama_2009", label: "Obama 2009", person: "obama" },
     { key: "biden_2021", label: "Biden 2021", person: "biden" }
   ];
-  var modelsPromise = null;
+  var modelsPromise = null, ssdPromise = null, warmPromise = null;
+  /* Live loop settings: TinyFaceDetector at a modest input size is ~10x lighter than SSD MobileNet. */
+  var LIVE = { inputSize: 320, scoreThreshold: 0.45 };
+  var info = { backend: "", model: "tiny face detector " + LIVE.inputSize };
   function now() { return (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000; }
 
+  /* GPU first (WebGL); the CPU engine is the slow fallback. */
+  function pickBackend(fa) {
+    var order = ["webgl", "cpu"], i = 0;   // (the WASM engine would need extra binaries that are not bundled)
+    function next() {
+      if (i >= order.length) return Promise.resolve(false);
+      var b = order[i++];
+      if (fa.tf.findBackendFactory && !fa.tf.findBackendFactory(b)) return next();   // not bundled
+      return Promise.resolve(fa.tf.setBackend(b)).catch(function () { return false; })
+        .then(function (ok) { return ok ? fa.tf.ready().then(function () { return true; }, function () { return false; }) : false; })
+        .then(function (ok) { return ok ? true : next(); });
+    }
+    return next().then(function () { info.backend = fa.tf.getBackend ? fa.tf.getBackend() : ""; });
+  }
+
+  /* Live models (detector + landmarks + descriptor). SSD is loaded only for photos at the branch. */
   function loadModels(onMsg) {
     if (modelsPromise) return modelsPromise;
     var fa = window.faceapi;
     if (!fa || !fa.nets) return Promise.reject(new Error("the face library did not load"));
-    if (onMsg) onMsg("Loading the face models (about 12 MB, only the first time)…");
-    modelsPromise = fa.tf.setBackend("webgl").catch(function () { return false; })
-      .then(function (ok) { return ok ? true : fa.tf.setBackend("cpu"); })
-      .then(function () { return fa.tf.ready(); })
+    if (onMsg) onMsg("Loading the face models (about 7 MB, only the first time)…");
+    modelsPromise = pickBackend(fa)
       .then(function () {
         return Promise.all([
-          fa.nets.ssdMobilenetv1.loadFromUri("models"),
+          fa.nets.tinyFaceDetector.loadFromUri("models"),
           fa.nets.faceLandmark68Net.loadFromUri("models"),
           fa.nets.faceRecognitionNet.loadFromUri("models")
         ]);
@@ -31,13 +47,38 @@
       .catch(function (e) { modelsPromise = null; throw e; });
     return modelsPromise;
   }
+  function loadSsd(onMsg) {
+    if (ssdPromise) return ssdPromise;
+    ssdPromise = loadModels(onMsg).then(function () { return window.faceapi.nets.ssdMobilenetv1.loadFromUri("models"); })
+      .catch(function (e) { ssdPromise = null; throw e; });
+    return ssdPromise;
+  }
+  /* Load the models and run them once on an empty frame (compiles the GPU shaders), so the live check
+     starts instantly when the camera opens. Called while the customer types the PIN. */
+  function warmUp() {
+    if (warmPromise) return warmPromise;
+    warmPromise = loadModels().then(function () {
+      var fa = window.faceapi;
+      if (!fa.tf || !fa.tf.zeros) return;
+      var t0 = now(), x = fa.tf.zeros([LIVE.inputSize, LIVE.inputSize, 3], "int32");
+      var q = fa.detectSingleFace(x, new fa.TinyFaceDetectorOptions({ inputSize: LIVE.inputSize, scoreThreshold: 0.99 }));
+      return Promise.resolve(q).then(function () {
+        // the landmark and descriptor nets too: run them on the empty frame directly
+        return Promise.all([fa.nets.faceLandmark68Net.detectLandmarks(x), fa.nets.faceRecognitionNet.computeFaceDescriptor(x)]);
+      }).then(function (r) {
+        if (r && r[0] && r[0].dispose) try { r[0].dispose(); } catch (e) { /* ignore */ }
+        info.warmupMs = Math.round((now() - t0) * 1000);
+      }).catch(function () { /* warm-up is only an optimisation */ }).then(function () { x.dispose(); });
+    }).catch(function (e) { warmPromise = null; throw e; });
+    return warmPromise;
+  }
 
   /* One video frame -> null (no face) | {box, leftEye, rightEye, descriptor|null, count}.
      Resolves undefined while the video is not playing yet. Replaceable (tests use a mock). */
   function detectLive(video, wantDescriptor) {
     if (!video || video.readyState < 2 || !video.videoWidth) return Promise.resolve(undefined);
     return loadModels().then(function () {
-      var fa = window.faceapi, opt = new fa.SsdMobilenetv1Options({ minConfidence: 0.5 });
+      var fa = window.faceapi, opt = new fa.TinyFaceDetectorOptions(LIVE);
       var q = fa.detectAllFaces(video, opt).withFaceLandmarks();
       return wantDescriptor ? q.withFaceDescriptors() : q;
     }).then(function (res) {
@@ -61,24 +102,31 @@
   /* Live camera with a face box and a label drawn ABOVE the box on every frame.
      opts: wrap, video, overlay, encodeEvery, onFrame(result) -> {label, color} | null, onStatus(msg, cls) */
   function LiveCam(opts) {
-    var stream = null, running = false, n = 0, self = this, frames = 0, t0 = 0, gen = 0;
+    var stream = null, running = false, n = 0, self = this, frames = 0, t0 = 0, gen = 0, times = [];
     this.last = null;
-    function draw(res, look) {
+    /* box + label ABOVE it; with withFrame the (mirrored) video frame is painted first (frozen result) */
+    function draw(res, look, withFrame) {
       var v = opts.video, c = opts.overlay, w = v.videoWidth, h = v.videoHeight;
       if (!c || !w || !h) return;
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
       var g = c.getContext && c.getContext("2d");
       if (!g) return;
       g.clearRect(0, 0, w, h);
+      if (withFrame) { try { g.save(); g.translate(w, 0); g.scale(-1, 1); g.drawImage(v, 0, 0, w, h); g.restore(); } catch (e) { /* no frame */ } }
       if (!look) return;
-      var fs = Math.max(14, Math.round(w / 26));
+      var fs = Math.max(16, Math.round(w / 22));
       g.font = "700 " + fs + "px system-ui,sans-serif";
-      if (!res || !res.box) { g.fillStyle = look.color || "#fff"; g.fillText(look.label, 12, fs + 8); return; }
-      var b = res.box, x = w - b.x - b.width, lw = Math.max(3, Math.round(w / 160));   // the video is mirrored
+      if (!res || !res.box) {
+        var tw0 = g.measureText(look.label).width;
+        g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(8, 8, tw0 + 16, fs + 14);
+        g.fillStyle = look.color || "#fff"; g.fillText(look.label, 16, fs + 12); return;
+      }
+      var b = res.box, x = w - b.x - b.width, lw = Math.max(3, Math.round(w / 140));   // the video is mirrored
       g.lineWidth = lw; g.strokeStyle = look.color; g.strokeRect(x, b.y, b.width, b.height);
       var tw = g.measureText(look.label).width, pad = Math.round(fs / 3), top = Math.max(0, b.y - fs - 2 * pad - lw / 2);
-      g.fillStyle = look.color; g.fillRect(x - lw / 2, top, tw + 2 * pad, fs + 2 * pad);
-      g.fillStyle = look.text || "#06140b"; g.fillText(look.label, x - lw / 2 + pad, top + pad + fs * 0.85);
+      var lx = Math.max(0, Math.min(x - lw / 2, w - tw - 2 * pad));
+      g.fillStyle = look.color; g.fillRect(lx, top, tw + 2 * pad, fs + 2 * pad);
+      g.fillStyle = look.text || "#06140b"; g.fillText(look.label, lx + pad, top + pad + fs * 0.85);
     }
     function tick(g) {
       if (!running || g !== gen) return;      // stopped, or an older loop after a restart
@@ -86,18 +134,27 @@
       Promise.resolve(window.BankFace.detectLive(opts.video, want)).then(function (res) {
         if (!running || g !== gen || res === undefined) return;     // stopped, or video not ready yet
         n++; frames++;
+        var ms = Date.now() - started; times.push(ms); if (times.length > 20) times.shift();
         if (res === null) res = { box: null };
         if (res.t === undefined) res.t = now();
         self.last = res;
-        self.lastLook = opts.onFrame(res);
-        draw(res, self.lastLook);
+        var look = opts.onFrame(res);
+        if (!running || g !== gen) return;       // onFrame decided and finished the camera
+        self.lastLook = look;
+        draw(res, look);
       }).catch(function (e) { if (opts.onStatus) opts.onStatus("Face model error: " + e.message, "bad"); })
-        .then(function () { if (running && g === gen) setTimeout(function () { tick(g); }, Math.max(0, 40 - (Date.now() - started))); });
+        .then(function () { if (running && g === gen) setTimeout(function () { tick(g); }, Math.max(0, 15 - (Date.now() - started))); });
     }
-    this.fps = function () { var s = (Date.now() - t0) / 1000; return s > 0.5 ? frames / s : 0; };
+    /* frames per second over the last 20 analysed frames */
+    this.fps = function () {
+      if (!times.length) return 0;
+      var s = times.reduce(function (a, b) { return a + b; }, 0) / times.length;
+      return s > 0 ? 1000 / s : 0;
+    };
     this.running = function () { return running; };
     this.start = function () {
       if (running) return Promise.resolve(true);
+      opts.wrap.classList.remove("frozen");
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         if (opts.onStatus) opts.onStatus("This browser does not allow camera access on this page.", "bad");
         return Promise.resolve(false);
@@ -105,18 +162,32 @@
       if (opts.onStatus) opts.onStatus("Opening the camera…");
       return navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
         .then(function (s) {
-          stream = s; running = true; n = 0; frames = 0; t0 = Date.now();
+          stream = s; running = true; n = 0; frames = 0; t0 = Date.now(); times = [];
           opts.video.srcObject = s; opts.wrap.hidden = false;
           var p = opts.video.play && opts.video.play(); if (p && p.catch) p.catch(function () {});
-          loadModels(function (m) { if (opts.onStatus) opts.onStatus(m); }).catch(function (e) { if (opts.onStatus) opts.onStatus("Error: " + e.message, "bad"); });
+          window.BankFace.loadModels(function (m) { if (opts.onStatus) opts.onStatus(m); }).catch(function (e) { if (opts.onStatus) opts.onStatus("Error: " + e.message, "bad"); });
           gen++; tick(gen);
           return true;
         }, function (e) { if (opts.onStatus) opts.onStatus(cameraError(e), "bad"); return false; });
     };
-    this.stop = function () {
-      running = false;
+    function stopTracks() {
+      running = false; gen++;
       if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-      stream = null; try { opts.video.srcObject = null; } catch (e) { /* jsdom */ }
+      stream = null;
+    }
+    /* The decision is made: freeze the last frame with the box and the final label, then turn the camera OFF. */
+    this.finish = function (res, look) {
+      if (!running) return;
+      self.lastLook = look;
+      draw(res, look, true);
+      stopTracks();
+      try { opts.video.srcObject = null; } catch (e) { /* jsdom */ }
+      opts.wrap.classList.add("frozen");
+    };
+    this.stop = function () {
+      stopTracks();
+      try { opts.video.srcObject = null; } catch (e) { /* jsdom */ }
+      opts.wrap.classList.remove("frozen");
       opts.wrap.hidden = true;
       var c = opts.overlay, g = c && c.getContext && c.getContext("2d"); if (g) g.clearRect(0, 0, c.width, c.height);
     };
@@ -150,7 +221,7 @@
       busy = true;
       var c = toCanvas(src, w, h);
       status("Looking for a face…");
-      return loadModels(status).then(function () {
+      return loadSsd(status).then(function () {
         var fa = window.faceapi;
         return fa.detectAllFaces(c, new fa.SsdMobilenetv1Options({ minConfidence: 0.5 })).withFaceLandmarks().withFaceDescriptors();
       }).then(function (res) {
@@ -230,5 +301,6 @@
     this.cam = cam;
   }
 
-  window.BankFace = { EnrolSlot: EnrolSlot, LiveCam: LiveCam, EXAMPLES: EXAMPLES, loadModels: loadModels, detectLive: detectLive, cameraError: cameraError };
+  window.BankFace = { EnrolSlot: EnrolSlot, LiveCam: LiveCam, EXAMPLES: EXAMPLES, loadModels: loadModels, loadSsd: loadSsd,
+    warmUp: warmUp, info: info, LIVE: LIVE, detectLive: detectLive, cameraError: cameraError };
 })();

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bank-card-pin-face-authentication"
-version = "1.1.0"
+version = "1.2.0"
 description = "Two-factor ATM authentication simulation: PIN + face template encrypted with a PIN-derived key, evaluated against stolen-card attacks on LFW"
 readme = "README.md"
 license = {text = "MIT"}

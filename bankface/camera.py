@@ -66,7 +66,7 @@ class LiveCamera:
         cv2, f = self.cv2, self.frame
         if f is None:
             return
-        color = GREEN if status.state == "verified" else RED if status.state in ("mismatch", "timeout") \
+        color = GREEN if status.state == "verified" else RED if status.state in ("mismatch", "no_blink", "timeout") \
             else AMBER if status.state == "blink" else WHITE
         if obs is not None and obs.box is not None:
             top, right, bottom, left = obs.box
@@ -77,13 +77,19 @@ class LiveCamera:
             cv2.putText(f, _ascii(status.label), (left + 6, y - 6), cv2.FONT_HERSHEY_DUPLEX, 0.7,
                         (20, 20, 20), 1)
         else:
-            cv2.putText(f, _ascii(status.label), (12, 32), cv2.FONT_HERSHEY_DUPLEX, 0.8, color, 2)
+            cv2.putText(f, _ascii(status.label), (12, 64), cv2.FONT_HERSHEY_DUPLEX, 0.8, color, 2)
+        # step indicator + countdown at the top of the frame
+        top_text = status.step if status.final else f"{status.step}  ({status.remaining:.0f} s)"
+        cv2.rectangle(f, (0, 0), (f.shape[1], 30), (20, 20, 20), cv2.FILLED)
+        cv2.putText(f, _ascii(top_text), (10, 21), cv2.FONT_HERSHEY_DUPLEX, 0.6, (240, 240, 240), 1)
         if self.window:
             cv2.imshow(self.window, f)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            # keep the decided frame on screen for a moment, then the caller closes the camera
+            if cv2.waitKey(1200 if status.final else 1) & 0xFF == ord("q"):
                 self.cancelled = True
 
     def close(self) -> None:
+        """Release the webcam right away (called as soon as the ATM has decided)."""
         self.cap.release()
         if self.window:
             try:

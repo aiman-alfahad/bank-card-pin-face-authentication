@@ -163,7 +163,8 @@ class ATM:
             self.bank.audit.log("face_match", rec.masked, attempt=self.face_attempts, **extra)
             return Step(True, "face_match",
                         f"Face verified{' live' if live else ''} (distance {dist:.3f}). Choose a transaction.",
-                        {"distance": dist})
+                        {"distance": dist, "attempt": self.face_attempts,
+                         "liveness": "blink OK" if live else "not checked (offline test)"})
         if dist is None and reason in ("", "no face found"):
             self.bank.audit.log("face_not_found", rec.masked, attempt=self.face_attempts, **extra)
         elif reason and "blink" in reason:
@@ -176,13 +177,13 @@ class ATM:
             self._finish()
             return Step(False, "card_blocked",
                         "Face not verified. Card blocked for your protection; the bank has been alerted.",
-                        {"distance": dist})
+                        {"distance": dist, "attempt": self.face_attempts, "reason": reason})
         if reason:
             what = reason[0].upper() + reason[1:]
         else:
             what = "No face found" if dist is None else f"Face does not match (distance {dist:.3f})"
         return Step(False, "face_mismatch", f"{what}. {left} attempt{'s' if left > 1 else ''} left.",
-                    {"distance": dist, "face_attempts_left": left})
+                    {"distance": dist, "face_attempts_left": left, "attempt": self.face_attempts, "reason": reason})
 
     def withdraw(self, amount: float) -> Step:
         if self.state != "authenticated":

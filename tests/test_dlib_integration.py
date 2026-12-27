@@ -106,7 +106,7 @@ class TestRealFaces(unittest.TestCase):
         with mock.patch("bankface.camera.time.monotonic", lambda: next(clock)):
             s = atm.verify_live(cam.observations(), on_frame=on_frame,
                                 verifier_factory=lambda: LiveVerifier(0.5, blink_timeout_s=1.5))
-        self.assertTrue(any(l.startswith("Blink to confirm") for l in labels), labels[:12])
+        self.assertTrue(any(l.startswith("Matched") and l.endswith("now blink") for l in labels), labels[:12])
         self.assertTrue(0.15 < float(np.median(ears)) < 0.45, ears[:5])   # real open-eye EAR
         self.assertEqual(s.code, "card_blocked", s.message)
         self.assertEqual([e["event"] for e in bank.audit.events].count("liveness_failed"), 3)

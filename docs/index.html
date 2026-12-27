@@ -69,6 +69,32 @@ img.fig{width:100%;height:auto;border-radius:8px;border:1px solid var(--border);
 .flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:.86rem}
 .flow span{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:5px 8px}
 .flow em{color:var(--muted);font-style:normal}
+.live.frozen video{display:none}
+.live.frozen canvas{position:static;display:block;width:100%;height:auto}
+.live.frozen .rec{background:#55625a}
+.live.frozen .rec::after{content:" (camera off)"}
+.stepbar{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--note-bg);border:1px solid var(--note-bd);font-weight:700;font-size:.95rem}
+.stepbar.warn{border-color:var(--warn);color:var(--warn)}
+.stepbar .st-time{font-variant-numeric:tabular-nums;font-size:1.15rem;min-width:3ch;text-align:right}
+.stepbar[hidden],.result[hidden]{display:none}
+.dbg{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);margin-top:4px}
+.result{margin-top:10px;border-radius:12px;padding:14px;border:3px solid var(--border);background:var(--card)}
+.result.ok{border-color:#2ea043;background:var(--note-bg)}
+.result.bad{border-color:var(--bad)}
+.result .r-title{font-size:1.35rem;font-weight:800;line-height:1.25;margin-bottom:8px}
+.result.ok .r-title{color:var(--accent)}.result.bad .r-title{color:var(--bad)}
+.result .r-lines div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--border);padding:3px 0;font-size:.92rem}
+.result .r-lines span{color:var(--muted)}
+.result .r-lines b{text-align:right;word-break:break-word}
+.result .r-note{margin:8px 0;font-weight:600}
+.result .r-bank{font-size:.75rem;color:var(--muted);letter-spacing:.08em;font-weight:800;margin-bottom:2px}
+@media print{
+  body *{visibility:hidden}
+  #aResult,#aResult *{visibility:visible}
+  #aResult{position:absolute;left:0;top:0;width:80mm;border:2px solid #000;background:#fff;color:#000}
+  #aResult .r-title,#aResult .r-lines span{color:#000}
+  #aResult .noprint{display:none}
+}
 footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
 </style>
 </head>
@@ -130,18 +156,29 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
   </div>
   <div class="card">
     <h3>ATM camera (live only)</h3>
-    <p class="status" style="margin:0">Opens by itself after a correct PIN. No upload, no snapshot: the face is checked on the live video, and you must blink.</p>
+    <p class="status" style="margin:0">Opens by itself after a correct PIN. No upload, no snapshot: the face is checked on the live video, and you must blink. Each attempt takes at most about 10 seconds; as soon as it is decided the camera turns off and the result is shown below.</p>
+    <div class="stepbar" id="aStep" hidden><span class="st-text"></span><span class="st-time"></span></div>
     <div class="live" id="aLive" hidden><video id="aVid" playsinline muted autoplay></video><canvas id="aOv"></canvas><span class="rec">LIVE</span></div>
     <div class="status" id="aCamSt">The camera is off. Insert the card and enter the PIN first.</div>
+    <div class="dbg" id="aDbg"></div>
     <div class="row" style="margin-top:6px">
       <button type="button" id="aRetry" hidden>Retry camera</button>
+      <button type="button" class="primary" id="aAgain" hidden>Try again</button>
+    </div>
+    <div class="result" id="aResult" hidden role="status" aria-live="polite">
+      <div class="r-bank">GREEN BANK ATM · FACE CHECK</div>
+      <div class="r-title"></div>
+      <div class="r-lines"></div>
+      <div class="r-note"></div>
+      <button type="button" class="noprint" id="aPrint">Print receipt</button>
     </div>
     <details style="margin-top:6px"><summary>Try the thief scenario</summary>
       <ol class="steps">
         <li>Press <b>Quick setup</b> at the branch: the example customer is enrolled with the Obama 2012 portrait and PIN <b>5821</b>.</li>
         <li>Insert card 4111 **** **** 1111 and type 5821: you now hold the stolen card <i>and</i> PIN.</li>
-        <li>Look at the camera yourself. You are not the customer: "Not matching" appears above your face, and after 3 attempts the card is blocked.</li>
-        <li>Holding up a photo of the customer does not work either: it never blinks ("No blink: photo?").</li>
+        <li>The camera opens by itself. Look at it: you are not the customer, so "NOT MATCHING ✗" appears above your face, the camera turns off and a red REJECTED result is shown. Press "Try again"; after 3 attempts the card is blocked.</li>
+        <li>Holding up a photo of the customer does not work either: it never blinks ("No blink detected").</li>
+        <li>To see an approval, enrol <i>yourself</i> with "Live camera" at the branch, then use the ATM.</li>
       </ol>
     </details>
     <div class="row" style="margin-top:8px">
@@ -175,7 +212,8 @@ footer{color:var(--muted);font-size:.85rem;margin:28px 0 10px}
   <li><b>Wrong PIN</b> = wrong key: the template cannot even be decrypted. 3 wrong PINs block the card.</li>
   <li><b>Stolen database</b>: without the HSM key, nobody can test PINs offline, so no face can be decrypted. (The Python version shows that without an HSM key a 4-digit PIN falls to brute force in minutes.)</li>
   <li><b>Template moved to another card</b>: rejected, because the card ID is part of the encryption (AAD).</li>
-  <li><b>Live check:</b> the decision is a vote over several live video frames (4 of the last 5 must agree) and the customer must blink. The blink is found from the 6 landmarks of each eye (eye aspect ratio): it drops when the eyes close and recovers when they open.</li>
+  <li><b>Live check:</b> the decision is a vote over live video frames (2 of the last 3 must agree) and the customer must blink. The blink is found from the 6 landmarks of each eye (eye aspect ratio): it drops when the eyes close and recovers when they open; one low frame is enough, measured against the person's own open-eye level. Every attempt is time-boxed (about 10 s) and ends with a clear result; then the camera turns off.</li>
+  <li><b>Speed:</b> the live loop uses the small TinyFaceDetector (320 px input) on the GPU (WebGL) and the models are warmed up while the PIN is typed. Without a GPU the browser falls back to the much slower CPU engine; the grey line under the camera shows which engine runs and how many frames per second it gets.</li>
   <li><b>Limits:</b> the blink challenge stops uploaded photos and printed or on-screen photos held up to the camera, but <b>not a video replay</b> of the customer or a 3-D mask. Real systems add presentation-attack detection (see <a href="https://github.com/aiman-alfahad/face-anti-spoofing">face-anti-spoofing</a>). The browser face model is a port of dlib's model; its distances are close to, but not the same as, the Python numbers above. This page uses PBKDF2 for the PIN hash because browsers have no scrypt; the Python version uses scrypt.</li>
 </ul>
 <footer>MIT licence. Example portraits: public domain (Obama 2012, Biden 2021) and CC BY 3.0 (Obama 2009), see <a href="https://github.com/aiman-alfahad/bank-card-pin-face-authentication/blob/main/examples/images/CREDITS.md">credits</a>. Face library: <a href="https://github.com/vladmandic/face-api">@vladmandic/face-api</a> (MIT), bundled locally.</footer>

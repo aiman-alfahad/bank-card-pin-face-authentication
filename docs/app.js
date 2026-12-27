@@ -129,6 +129,7 @@
   }
   function eject(msg) {
     stopAtmCamera();
+    $("aAgain").hidden = true; $("aRetry").hidden = true;
     if (atm.rec) audit("card ejected", atm.rec.masked);
     atm = { state: "idle", rec: null, pin: "", template: null, faceAttempts: 0 };
     setButtons();
@@ -141,7 +142,9 @@
     if (!rec) { screen("No card", "Enrol a customer at the branch first.", "bad"); return; }
     if (rec.status === "blocked") { audit("blocked card inserted", rec.masked); screen("Card blocked", rec.reason + ". Please visit your branch.", "bad"); return; }
     atm.state = "pin"; atm.rec = rec; atm.pin = "";
+    clearResult();
     audit("card inserted", rec.masked);
+    warmUp();
     screen("Enter your PIN", "then press OK", "", " ");
     setButtons();
   });
@@ -193,83 +196,138 @@
     }).catch(function (e) { screen("Error", e.message, "bad"); })
       .then(function () { pinBusy = false; });
   }
-  /* ---------------- live ATM camera: box + result above it, vote over frames + blink ---------------- */
-  var BL = window.BankLive, verifier = null, pauseUntil = 0, finalLook = null, lastState = "", stopTimer = null;
+  /* ---------------- live ATM camera: box + result above it, time-boxed attempts, FINAL result ---------------- */
+  var BL = window.BankLive, verifier = null, lastState = "", attemptStart = 0;
   var GREEN = "#2ea043", RED = "#e5534b", AMBER = "#f2cc60", WHITE = "#e9f5ec";
   function camStatus(msg, cls) { $("aCamSt").textContent = msg; $("aCamSt").className = "status" + (cls ? " " + cls : ""); }
+  function stepBar(text, secs, cls) {
+    var el = $("aStep");
+    el.hidden = !text; el.className = "stepbar" + (cls ? " " + cls : "");
+    el.querySelector(".st-text").textContent = text || "";
+    el.querySelector(".st-time").textContent = secs === null || secs === undefined ? "" : Math.ceil(secs) + " s";
+  }
+  function debugLine() {
+    var i = window.BankFace.info || {}, f = atmCam.fps();
+    $("aDbg").textContent = "face engine: " + (i.backend || "loading") + (i.backend === "cpu" ? " (slow: no GPU)" : "") +
+      " · " + (i.model || "") + (f ? " · " + f.toFixed(1) + " frames/s" : "") + (i.warmupMs ? " · warm-up " + i.warmupMs + " ms" : "");
+  }
+  function warmUp() {
+    var w = window.BankFace.warmUp;
+    if (!w) return;
+    $("aDbg").textContent = "face engine: preparing while you type the PIN…";
+    Promise.resolve(w()).then(debugLine, function (e) { $("aDbg").textContent = "face engine error: " + e.message; });
+  }
   var atmCam = new window.BankFace.LiveCam({
-    wrap: $("aLive"), video: $("aVid"), overlay: $("aOv"), encodeEvery: 2,
-    onStatus: function (m, cls) { camStatus(m, cls); if (cls === "bad" && atm.state === "face") { $("aRetry").hidden = false; screen("Camera needed", "The ATM checks your face on the live camera only (no photo upload). " + m, "bad"); } },
+    wrap: $("aLive"), video: $("aVid"), overlay: $("aOv"), encodeEvery: 1,
+    onStatus: function (m, cls) {
+      camStatus(m, cls);
+      if (cls === "bad" && atm.state === "face") {
+        $("aRetry").hidden = false; stepBar("");
+        screen("Camera needed", "The ATM checks your face on the live camera only (no photo upload). " + m, "bad");
+      }
+    },
     onFrame: atmFrame
   });
   function liveOptions() { return (window.BankDemo && window.BankDemo.liveOptions) || {}; }
   function newVerifier() { verifier = new BL.LiveVerifier(tol(), liveOptions()); lastState = ""; }
+  function attemptText() { return "Attempt " + (atm.faceAttempts + 1) + " of " + MAX_FACE_ATTEMPTS; }
   function startAtmCamera() {
-    clearTimeout(stopTimer);
-    newVerifier(); finalLook = null; pauseUntil = 0; $("aRetry").hidden = true;
+    newVerifier(); $("aRetry").hidden = true; $("aAgain").hidden = true;
+    stepBar(attemptText() + " · opening the camera…", null);
     atmCam.start().then(function (ok) {
       if (ok) { camStatus("Camera on. Look at it; blink when asked.", "ok"); audit("live camera opened", atm.rec ? atm.rec.masked : ""); }
     });
   }
-  function stopAtmCamera() { clearTimeout(stopTimer); if (atmCam.running()) atmCam.stop(); }
+  function stopAtmCamera() { if (atmCam.running() || !$("aLive").hidden) atmCam.stop(); stepBar(""); }
   $("aRetry").addEventListener("click", function () { if (atm.state === "face") startAtmCamera(); });
+  $("aAgain").addEventListener("click", function () { if (atm.state === "face") { clearResult(); startAtmCamera(); } });
   function look(st) {
-    var c = st.state === "verified" ? GREEN : (st.state === "mismatch" || st.state === "timeout") ? RED : st.state === "blink" ? AMBER : WHITE;
-    return { label: st.label, color: c };
+    var c = st.state === "verified" ? GREEN : (st.state === "mismatch" || st.state === "timeout" || st.state === "no_blink") ? RED : st.state === "blink" ? AMBER : WHITE;
+    return { label: st.label, color: c, text: c === RED ? "#fff" : "#06140b" };
   }
   function atmFrame(r) {
-    if (finalLook) return finalLook;
     if (atm.state !== "face" || !verifier) return null;
-    var t = r.t;
-    if (t < pauseUntil) return { label: "Next attempt…", color: WHITE };
     var face = !!r.box, d = face && r.descriptor ? BC.distance(atm.template, r.descriptor) : null;
     var ear = face && r.leftEye && r.rightEye ? BL.meanEar(r.leftEye, r.rightEye) : null;
-    var st = verifier.update(face, d, ear, t);
-    if (st.state !== lastState) {
-      lastState = st.state;
-      if (st.state === "blink") { screen("Blink to confirm", "Face matches. Close your eyes briefly, then open them.", ""); camStatus("Face matches: now blink (a photo cannot).", "warn"); }
-      else if (st.state === "checking") camStatus("Checking your face on the live video…");
-      else if (st.state === "no_face") camStatus("No face: look at the camera.");
+    var st = verifier.update(face, d, ear, r.t);
+    if (!st.final) {
+      stepBar(attemptText() + " · " + st.step, st.remaining, st.state === "blink" ? "warn" : "");
+      if (st.state !== lastState) {
+        lastState = st.state;
+        if (st.state === "blink") { screen("Blink now", "Your face matches. Close your eyes briefly, then open them.", ""); camStatus("Face matches: now blink (a photo cannot).", "warn"); }
+        else if (st.state === "checking") camStatus("Checking your face on the live video…");
+        else if (st.state === "no_face") camStatus("No face yet: look straight at the camera.");
+      }
+      debugLine();
+      return look(st);
     }
-    if (st.final) faceOutcome(st, t);
-    return look(st);
+    var lk = look(st);
+    atmCam.finish(r, lk);          // decision made: freeze the frame and turn the camera OFF now
+    debugLine();
+    faceOutcome(st);
+    return lk;
   }
-  function faceOutcome(st, t) {
+  /* ---------------- the final result panel + printable receipt ---------------- */
+  var receipt = null;
+  function clearResult() { receipt = null; $("aResult").hidden = true; $("aResult").className = "result"; }
+  function showResult(kind, title, lines, note) {
+    receipt = { kind: kind, title: title, lines: lines.slice(), note: note || "" };
+    renderResult();
+  }
+  function renderResult() {
+    if (!receipt) return;
+    var el = $("aResult");
+    el.hidden = false; el.className = "result " + receipt.kind;
+    el.querySelector(".r-title").textContent = receipt.title;
+    el.querySelector(".r-lines").innerHTML = receipt.lines.map(function (l) {
+      return "<div><span>" + esc(l[0]) + "</span><b>" + esc(l[1]) + "</b></div>";
+    }).join("");
+    el.querySelector(".r-note").textContent = receipt.note;
+  }
+  function esc(x) { return String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function addReceiptLine(k, v, note) { if (!receipt) return; receipt.lines.push([k, v]); if (note !== undefined) receipt.note = note; renderResult(); }
+  $("aPrint").addEventListener("click", function () { if (receipt) window.print(); });
+  function stamp() { var d = new Date(); return d.toLocaleDateString("en-GB") + " " + d.toTimeString().slice(0, 8); }
+
+  function faceOutcome(st) {
     var rec = atm.rec;
     atm.faceAttempts++;
-    var left = MAX_FACE_ATTEMPTS - atm.faceAttempts, dtxt = st.distance === null ? "" : "distance " + st.distance.toFixed(3);
+    stepBar("");
+    var left = MAX_FACE_ATTEMPTS - atm.faceAttempts, dtxt = st.distance === null ? "-" : st.distance.toFixed(3) + " (tolerance " + tol().toFixed(2) + ")";
+    var base = [["Card", rec.masked], ["Customer", rec.customer], ["Time", stamp()], ["Face distance", dtxt]];
     if (st.ok) {
-      atm.state = "auth"; atm.template = null; finalLook = look(st);
-      audit("face match (live, blink seen)", rec.masked, dtxt);
-      screen("Face verified", "Live face matches (" + dtxt + " ≤ " + tol().toFixed(2) + ") and you blinked. Choose an amount.", "ok");
-      camStatus("Verified on the live camera.", "ok");
+      atm.state = "auth"; atm.template = null;
+      audit("FACE VERIFIED (live, blink seen)", rec.masked, "distance " + st.distance.toFixed(3));
+      showResult("ok", "\u2705 VERIFIED \u2014 access granted", base.concat([["Liveness", "blink OK"], ["Attempt", atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS], ["Camera", "off"]]),
+        "Choose an amount on the ATM.");
+      screen("Face verified", "Live face matches and you blinked. Choose an amount.", "ok");
+      camStatus("Verified. The camera is now off.", "ok");
       setButtons();
-      stopTimer = setTimeout(stopAtmCamera, 1500);
       return;
     }
-    var nf = st.reason === "no face found", photo = /blink/.test(st.reason);
-    audit(nf ? "no face" : photo ? "LIVENESS FAILED (no blink)" : "face MISMATCH", rec.masked, dtxt);
+    var nf = st.reason === "no face found", photo = st.state === "no_blink";
+    var why = photo ? "No blink detected (a photo is not accepted)" : nf ? "No face seen in time" : st.state === "mismatch" ? "Not matching: another person" : "Could not verify in time";
+    audit(nf ? "no face" : photo ? "LIVENESS FAILED (no blink)" : st.state === "mismatch" ? "face MISMATCH" : "face check timed out", rec.masked, st.distance === null ? "" : "distance " + st.distance.toFixed(3));
+    var lines = base.concat([["Reason", why], ["Attempt", atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS], ["Camera", "off"]]);
     if (left <= 0) {
       rec.status = "blocked";
-      rec.reason = photo ? "PIN correct but no live face (photo?): suspected stolen card and PIN" : "PIN correct but face did not match: suspected stolen card and PIN";
+      rec.reason = photo ? "PIN correct but no live face (photo?): suspected stolen card and PIN" : "PIN correct but face not verified: suspected stolen card and PIN";
       audit("CARD BLOCKED", rec.masked, rec.reason);
-      finalLook = look(st);
-      var why = photo ? "the face never blinked (a photo?)" : nf ? "no face was seen" : "the face did not match";
-      stopTimer = setTimeout(function () {
-        eject(["DENIED: card blocked", "The PIN was correct but " + why + " 3 times. The bank has been alerted.", "bad"]);
-      }, 1200);
+      showResult("bad", "\u26d4 CARD BLOCKED", lines, "3 failed face checks after a correct PIN. The bank has been alerted.");
+      var w2 = photo ? "the face never blinked (a photo?)" : nf ? "no face was seen" : "the face was not verified";
+      eject(["DENIED: card blocked", "The PIN was correct but " + w2 + " 3 times. The bank has been alerted.", "bad"]);
       return;
     }
-    var what = photo ? "No blink: a photo is not accepted" : nf ? "No face seen" : "Face does not match (" + dtxt + " > " + tol().toFixed(2) + ")";
-    screen("Face not verified", what + ". " + left + " attempt" + (left > 1 ? "s" : "") + " left. Trying again…", "bad");
-    camStatus(what + ".", "bad");
-    pauseUntil = t + 1.5;
-    newVerifier();
+    showResult("bad", "\u274c REJECTED \u2014 " + why, lines, left + " attempt" + (left > 1 ? "s" : "") + " left. Press \u201cTry again\u201d to reopen the camera.");
+    screen("Face not verified", why + ". Attempt " + atm.faceAttempts + " of " + MAX_FACE_ATTEMPTS + ": " + left + " attempt" + (left > 1 ? "s" : "") + " left.", "bad");
+    camStatus(why + ". The camera is off.", "bad");
+    $("aAgain").hidden = false; $("aAgain").textContent = "Try again (" + left + " left)";
   }
   function withdraw(n) {
     if (atm.state !== "auth") return;
     audit("APPROVED: withdraw " + n, atm.rec.masked);
     var m = atm.rec.masked;
+    addReceiptLine("Withdrawal", n + " approved", "Take your cash and card. Thank you.");
     atm.state = "done";
     eject(["APPROVED", "Withdraw " + n + ". Take your cash and card (" + m + ").", "ok"]);
   }
@@ -308,5 +366,6 @@
   renderNumbers();
   refreshCards();
   setButtons();
-  window.BankDemo = { bank: bank, atm: function () { return atm; }, enrol: enrol, key: key, log: log, camera: atmCam, liveOptions: null };
+  window.BankDemo = { bank: bank, atm: function () { return atm; }, enrol: enrol, key: key, log: log, camera: atmCam, liveOptions: null,
+    receipt: function () { return receipt; } };
 })();

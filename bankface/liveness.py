@@ -4,8 +4,10 @@ At the ATM nobody uploads a photo or takes a snapshot. After a correct PIN the
 camera opens and every video frame is analysed:
 
 * the face **distance** to the decrypted template is computed on live frames and
-  the decision is a **vote over several consecutive frames** (one lucky frame is
-  not enough, one bad frame does not deny the customer);
+  the decision is a **vote over a few consecutive frames** (2 of the last 3: one
+  lucky frame is not enough, one bad frame does not deny the customer);
+* every attempt is **time-boxed** (about 10 s) and always ends with a clear
+  result: verified, not matching, no blink, or time is up;
 * the customer must **blink**. The blink is found with the *eye aspect ratio*
   (EAR, Soukupova & Cech 2016) computed from the 6 landmarks of each eye in the
   68-point face model: the EAR drops when the eye closes and recovers when it
@@ -51,21 +53,23 @@ def mean_ear(left_eye: Sequence[Point], right_eye: Sequence[Point]) -> float:
 
 
 class BlinkDetector:
-    """Detects one blink: eyes open -> closed -> open again.
+    """Detects one blink: eyes open -> at least ONE low frame -> open again.
 
-    The thresholds are relative to the person's own open-eye EAR (a running
-    median), so they work for different eye shapes and camera distances.
-    A blink must close and reopen within ``max_closed_s`` seconds.
+    "Low" is relative to the person's own open-eye EAR (median of recent open
+    frames), so it works for different eye shapes and camera distances, and at
+    low frame rates a single closed frame is enough. The eyes must reopen within
+    ``max_closed_s`` seconds (longer means covered eyes, not a blink).
     """
 
-    def __init__(self, close_ratio: float = 0.72, open_ratio: float = 0.88,
-                 abs_close: float = 0.20, min_open_frames: int = 3, max_closed_s: float = 1.5):
-        self.close_ratio = close_ratio
-        self.open_ratio = open_ratio
+    def __init__(self, dip_ratio: float = 0.78, reopen_ratio: float = 0.88,
+                 abs_close: float = 0.16, min_open_frames: int = 2, max_closed_s: float = 2.5,
+                 history: int = 12):
+        self.dip_ratio = dip_ratio
+        self.reopen_ratio = reopen_ratio
         self.abs_close = abs_close
         self.min_open_frames = min_open_frames
         self.max_closed_s = max_closed_s
-        self._open: Deque[float] = deque(maxlen=15)
+        self._open: Deque[float] = deque(maxlen=history)
         self._closed_at: Optional[float] = None
         self._wait_open = False      # eyes stayed closed too long: wait until they open again
         self.blinks = 0
@@ -79,11 +83,11 @@ class BlinkDetector:
     def update(self, ear: Optional[float], t: float) -> bool:
         """Feed one frame's EAR (``None`` = no face). Returns True when a blink completes."""
         if ear is None:
-            self._closed_at = None
+            self._closed_at = None   # face lost: cancel a half blink
             return False
         base = self.baseline
         if self._wait_open:
-            if base is not None and ear > base * self.open_ratio:
+            if base is not None and ear > base * self.reopen_ratio:
                 self._wait_open = False
             return False
         if base is None:
@@ -91,17 +95,16 @@ class BlinkDetector:
                 self._open.append(ear)
             return False
         if self._closed_at is None:
-            if ear < base * self.close_ratio:
+            if ear < base * self.dip_ratio or ear < self.abs_close:
                 self._closed_at = t
             else:
                 self._open.append(ear)
             return False
-        # eyes were closed
         if t - self._closed_at > self.max_closed_s:
             self._closed_at = None          # too long: not a blink (e.g. eyes covered)
             self._wait_open = True
             return False
-        if ear > base * self.open_ratio:
+        if ear > base * self.reopen_ratio:
             self._closed_at = None
             self.blinks += 1
             return True
@@ -110,11 +113,14 @@ class BlinkDetector:
 
 @dataclass
 class LiveStatus:
-    state: str          # "no_face" | "checking" | "blink" | "verified" | "mismatch" | "timeout"
+    # "no_face" | "checking" | "blink" | "verified" | "mismatch" | "no_blink" | "timeout"
+    state: str
     label: str          # short text drawn above the face box
     distance: Optional[float] = None
     final: bool = False
     reason: str = ""
+    step: str = ""      # text for the step indicator
+    remaining: float = 0.0   # seconds left in this attempt
 
     @property
     def ok(self) -> bool:
@@ -122,29 +128,34 @@ class LiveStatus:
 
 
 class LiveVerifier:
-    """One live face attempt: vote over recent frames + blink challenge.
+    """One live face attempt, time-boxed: vote over recent frames + blink challenge.
 
     Feed every video frame with :meth:`update`:
 
     * ``face`` - is a face in the frame;
     * ``distance`` - distance to the template if it was computed for this frame
-      (``None`` when the descriptor was skipped to keep the video smooth);
+      (``None`` when the descriptor was skipped);
     * ``ear`` - mean eye aspect ratio, if landmarks are available;
     * ``t`` - time in seconds.
 
-    The attempt ends with ``verified`` (vote says match **and** a blink was seen),
-    ``mismatch`` (vote says another person) or ``timeout`` (no face, or a
-    matching face that never blinked: a photo).
+    The attempt always ends, at the latest after ``attempt_s`` seconds (a little
+    longer only if the face matched late, to leave ``min_blink_s`` for the blink):
+
+    * ``verified`` - the vote says match **and** a blink was seen;
+    * ``mismatch`` - the vote says another person;
+    * ``no_blink`` - the face matched but did not blink within ``blink_timeout_s`` (a photo?);
+    * ``timeout``  - no face, or no decision in time.
     """
 
-    def __init__(self, tolerance: float, window: int = 5, need: int = 4,
-                 timeout_s: float = 15.0, blink_timeout_s: float = 8.0,
+    def __init__(self, tolerance: float, window: int = 3, need: int = 2,
+                 attempt_s: float = 10.0, blink_timeout_s: float = 6.0, min_blink_s: float = 3.0,
                  blink: Optional[BlinkDetector] = None):
         if need > window:
             raise ValueError("need must be <= window")
         self.tolerance = float(tolerance)
         self.window, self.need = int(window), int(need)
-        self.timeout_s, self.blink_timeout_s = float(timeout_s), float(blink_timeout_s)
+        self.attempt_s, self.blink_timeout_s = float(attempt_s), float(blink_timeout_s)
+        self.min_blink_s = float(min_blink_s)
         self.blink = blink or BlinkDetector()
         self._d: Deque[float] = deque(maxlen=self.window)
         self._t0: Optional[float] = None
@@ -162,6 +173,13 @@ class LiveVerifier:
             return False
         return None
 
+    def deadline(self) -> float:
+        end = self._t0 + self.attempt_s
+        if self._match_since is not None:
+            end = min(self._match_since + self.blink_timeout_s,
+                      max(end, self._match_since + self.min_blink_s))
+        return end
+
     def median_distance(self) -> Optional[float]:
         return float(np.median(self._d)) if self._d else None
 
@@ -175,31 +193,34 @@ class LiveVerifier:
             self._d.clear()
             self._match_since = None
             self.blink.update(None, t)
-            st = LiveStatus("no_face", "Look at the camera")
+            st = LiveStatus("no_face", "Looking for your face", step="Step 1: looking for your face")
         else:
             if self.blink.update(ear, t):
                 self.blinked = True
             if distance is not None:
                 self._d.append(float(distance))
             vote, med = self._vote(), self.median_distance()
+            m = "" if med is None else f" {med:.2f}"
             if vote is False:
-                st = LiveStatus("mismatch", f"Not matching \u2717 {med:.2f}", med, True,
-                                "face does not match")
+                st = LiveStatus("mismatch", f"NOT MATCHING \u2717{m}", med, True, "face does not match", "Result")
             elif vote is True:
                 if self._match_since is None:
                     self._match_since = t
                 if self.blinked:
-                    st = LiveStatus("verified", f"Verified \u2713 {med:.2f}", med, True)
-                elif t - self._match_since > self.blink_timeout_s:
-                    st = LiveStatus("timeout", "No blink: photo?", med, True,
-                                    "matching face but no blink (static photo?)")
+                    st = LiveStatus("verified", f"VERIFIED \u2713{m}", med, True, "", "Result")
                 else:
-                    st = LiveStatus("blink", f"Blink to confirm ({med:.2f})", med)
+                    st = LiveStatus("blink", f"Matched{m}: now blink", med,
+                                    step="Step 2: face matched, now blink")
             else:
-                st = LiveStatus("checking", "Checking\u2026", med)
-        if not st.final and t - self._t0 > self.timeout_s:
-            st = LiveStatus("timeout", "Time is up", st.distance, True,
-                            "no face found" if st.state == "no_face" else "could not verify in time")
+                st = LiveStatus("checking", f"Checking\u2026{m}", med, step="Step 1: checking your face")
+        if not st.final and t >= self.deadline():
+            if st.state == "blink":
+                st = LiveStatus("no_blink", "No blink detected", st.distance, True,
+                                "matching face but no blink detected (a photo?)", "Result")
+            else:
+                st = LiveStatus("timeout", "Time is up", st.distance, True,
+                                "no face found" if st.state == "no_face" else "could not verify in time", "Result")
+        st.remaining = max(0.0, self.deadline() - t)
         self.last = st
         return st
 

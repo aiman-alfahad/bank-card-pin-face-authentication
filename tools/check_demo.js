@@ -4,7 +4,8 @@
 //    portraits and prints the browser distances.
 // 3. Live-check logic (docs/liveness.js): blink + vote over frames.
 // 4. Loads docs/index.html in jsdom with a mocked camera and mocked live face results and drives the
-//    demo: customer (blink) approved, photo (no blink) refused, thief blocked, wrong PINs, camera refused.
+//    demo: customer (blink) verified -> camera off + result panel + receipt, blink at 2 frames/s, photo
+//    (no blink) refused, thief blocked, no face -> time-boxed, wrong PINs, camera refused.
 //    Exit code 1 on any failure.
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const REPO = path.join(__dirname, "..");
@@ -56,7 +57,7 @@ async function realDescriptors() {
   class Dummy {}
   faceapi.env.setEnv({ Canvas: Dummy, CanvasRenderingContext2D: Dummy, Image: Dummy, ImageData: Dummy, Video: Dummy, createCanvasElement: () => ({}), createImageElement: () => ({}), createVideoElement: () => ({}), fetch, readFile: () => { throw new Error("no fs"); } });
   await faceapi.tf.ready();
-  for (const [net, name] of [["ssdMobilenetv1", "ssd_mobilenetv1_model"], ["faceLandmark68Net", "face_landmark_68_model"], ["faceRecognitionNet", "face_recognition_model"]]) {
+  for (const [net, name] of [["ssdMobilenetv1", "ssd_mobilenetv1_model"], ["tinyFaceDetector", "tiny_face_detector_model"], ["faceLandmark68Net", "face_landmark_68_model"], ["faceRecognitionNet", "face_recognition_model"]]) {
     const man = JSON.parse(fs.readFileSync(D(`models/${name}-weights_manifest.json`)));
     const buf = fs.readFileSync(D("models/" + man[0].paths[0]));
     const w = faceapi.tf.io.decodeWeights(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length), man.flatMap(g => g.weights));
@@ -69,9 +70,13 @@ async function realDescriptors() {
     for (let i = 0, j = 0; i < img.data.length; i += 4) { rgb[j++] = img.data[i]; rgb[j++] = img.data[i + 1]; rgb[j++] = img.data[i + 2]; }
     const t = faceapi.tf.tensor3d(rgb, [img.height, img.width, 3]);
     const res = await faceapi.detectAllFaces(t, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5 })).withFaceLandmarks().withFaceDescriptors();
+    // the live ATM loop uses the tiny face detector (320 px input): it must find the same faces
+    const tiny = await faceapi.detectAllFaces(t, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 })).withFaceLandmarks().withFaceDescriptors();
     t.dispose();
     check(res.length >= 1, `${key}: face found`);
     out[key] = res.sort((a, b) => b.detection.box.area - a.detection.box.area)[0].descriptor;
+    check(tiny.length >= 1, `${key}: face found by the live (tiny) detector too`);
+    if (tiny.length) out["tiny_" + key] = tiny.sort((a, b) => b.detection.box.area - a.detection.box.area)[0].descriptor;
   }
   return out;
 }
@@ -86,18 +91,25 @@ function liveChecks() {
   console.log("3. live check logic (docs/liveness.js)");
   const BL = require(path.join(REPO, "docs", "liveness.js"));
   check(Math.abs(BL.eyeAspectRatio(eye(OPEN, 0)) - 0.30) < 1e-9, "eye aspect ratio of an open eye = 0.30");
-  const run = (dists, eyes) => {
-    const v = new BL.LiveVerifier(0.5, { blinkTimeoutS: 1 }); let st = null;
+  const run = (dists, eyes, dt = 0.1, o = { blinkTimeoutS: 1 }) => {
+    const v = new BL.LiveVerifier(0.5, o); let st = null, sts = [];
     for (let i = 0; i < eyes.length; i++) {
-      st = v.update(eyes[i] !== null, eyes[i] === null ? null : dists(i), eyes[i] === null ? null : 2 * eyes[i] / 3, i / 10);
+      st = v.update(eyes[i] !== null, eyes[i] === null ? null : dists(i), eyes[i] === null ? null : 2 * eyes[i] / 3, i * dt);
+      sts.push(st);
       if (st.final) break;
     }
-    return st;
+    st.all = sts; return st;
   };
   check(run(() => 0.39, BLINK).state === "verified", "customer who blinks: verified");
-  check(run(() => 0.39, STATIC).state === "timeout" && /blink/.test(run(() => 0.39, STATIC).reason), "matching face that never blinks (photo): refused");
-  check(run(() => 0.83, BLINK).state === "mismatch", "other person: not matching");
-  check(run((i) => (i === 3 ? 0.9 : 0.39), BLINK).state === "verified", "one bad frame out of five does not deny the customer");
+  const ph = run(() => 0.39, STATIC);
+  check(ph.state === "no_blink" && /blink/.test(ph.reason), "matching face that never blinks (photo): refused with \"No blink detected\"");
+  check(run(() => 0.83, BLINK).state === "mismatch" && run(() => 0.83, BLINK).all.length === 3, "other person: not matching, decided after 3 frames");
+  check(run((i) => (i === 3 ? 0.9 : 0.39), BLINK).state === "verified", "one bad frame does not deny the customer");
+  check(run(() => 0.39, [OPEN, OPEN, OPEN, CLOSED, OPEN], 0.5).state === "verified", "blink caught at 2 frames/s (a single closed frame)");
+  const nf = run(() => 0.39, Array(400).fill(null), 0.1, {});
+  check(nf.state === "timeout" && nf.reason === "no face found" && nf.all.length <= 101, "no face: attempt ends after 10 s (time-boxed)");
+  const rem = run(() => 0.39, STATIC, 0.1, {}).all.map(s => s.remaining);
+  check(rem[0] === 10 && rem.every((r, i) => i === 0 || r <= rem[i - 1]) && rem[rem.length - 1] === 0, "countdown goes down to 0");
 }
 
 async function pageFlow(desc) {
@@ -108,27 +120,32 @@ async function pageFlow(desc) {
   Object.defineProperty(w, "crypto", { value: globalThis.crypto });
   w.faceapi = { tf: {} };  // the real model is not needed: the detector is mocked below
   w.HTMLMediaElement.prototype.play = () => Promise.resolve();
+  let printed = 0; w.print = () => { printed++; };
   // --- mocked camera ---
-  let gumCalls = 0, gumMode = "ok", tracksStopped = 0;
+  let gumCalls = 0, gumMode = "ok", tracksStopped = 0, live = 0, queue = [];
   Object.defineProperty(w.navigator, "mediaDevices", { value: { getUserMedia: (c) => {
     gumCalls++;
     if (gumMode === "denied") { const e = new Error("Permission denied"); e.name = "NotAllowedError"; return Promise.reject(e); }
-    return Promise.resolve({ getTracks: () => [{ stop: () => { tracksStopped++; } }] });
+    live++; queue = [];   // a new camera session sees only the frames played after it opened
+    return Promise.resolve({ getTracks: () => [{ stop: () => { tracksStopped++; live--; } }] });
   } } });
   const errors = [];
   w.addEventListener("error", (e) => errors.push(e.message));
   for (const f of ["data.js", "bankcrypto.js", "liveness.js", "face.js", "app.js"]) w.eval(fs.readFileSync(D(f), "utf8"));
-  // --- mocked detector: plays a script of live frames ---
-  let queue = [], T = 0, labels = [];
+  // --- mocked face engine: plays a script of live frames ---
+  let T = 0, labels = [], warm = 0;
+  w.BankFace.loadModels = () => Promise.resolve();
+  w.BankFace.warmUp = () => { warm++; w.BankFace.info.backend = "webgl"; return Promise.resolve(); };
   w.BankFace.detectLive = () => Promise.resolve(queue.length ? queue.shift() : undefined);
-  const play = (d, eyes) => { queue = eyes.map((h) => { T += 0.1; return h === null ? { box: null, t: T } :
+  const play = (d, eyes, dt = 0.1) => { queue = eyes.map((h) => { T += dt; return h === null ? { box: null, t: T } :
     { box: { x: 200, y: 120, width: 180, height: 220 }, leftEye: eye(h, 0), rightEye: eye(h, 5), descriptor: d, count: 1, t: T }; }); };
   const $ = (id) => w.document.getElementById(id);
   const screen = () => $("aScreen").textContent;
+  const result = () => ($("aResult").hidden ? "" : $("aResult").textContent);
   const wait = async (pred, ms = 30000) => { const t0 = Date.now(); while (!pred()) { if (Date.now() - t0 > ms) return false; await new Promise(r => setTimeout(r, 15)); } return true; };
   const keys = (s) => { for (const k of s) w.BankDemo.key(k); w.BankDemo.key("OK"); };
   const BD = w.BankDemo;
-  BD.liveOptions = { blinkTimeoutS: 1, timeoutS: 6 };
+  BD.liveOptions = { blinkTimeoutS: 1, attemptS: 3, minBlinkS: 0.5 };
   const spy = setInterval(() => { const l = BD.camera.lastLook; if (l && labels[labels.length - 1] !== l.label) labels.push(l.label); }, 5);
 
   const atmCard = $("aLive").closest(".card");
@@ -143,43 +160,82 @@ async function pageFlow(desc) {
   check(!JSON.stringify(rec).includes("5821") && !JSON.stringify(rec).includes("4111111111111111"), "stored record contains neither PIN nor full card number");
   check(Buffer.from(rec.face_template.ciphertext, "base64").length === 528, "face template stored encrypted (512 bytes + 16-byte tag)");
 
-  // genuine customer: PIN -> camera opens by itself -> live frames with a blink -> verified
+  // genuine customer: PIN -> camera opens by itself -> live frames with a blink -> FINAL verified, camera off
   $("aInsert").click();
   check(/Enter your PIN/.test(screen()) && gumCalls === 0 && $("aLive").hidden, "card accepted, PIN requested, camera still off");
+  check(warm === 1, "face models warmed up while the PIN is typed");
   keys("5821");
   check(await wait(() => gumCalls === 1 && !$("aLive").hidden), "correct PIN -> the camera opens automatically");
+  check(await wait(() => !$("aStep").hidden && /Attempt 1 of 3/.test($("aStep").textContent)), "step indicator shown: " + $("aStep").textContent);
   play(desc.obama_2009, BLINK);
-  check(await wait(() => /Face verified/.test(screen())), "live face + blink -> verified: " + (screen().match(/distance [\d.]+/) || [""])[0]);
-  await new Promise(r => setTimeout(r, 60));
-  check(labels.some(l => /^Checking/.test(l)) && labels.some(l => /^Blink to confirm/.test(l)) && labels.some(l => /^Verified ✓/.test(l)),
+  check(await wait(() => /VERIFIED/.test(result())), "live face + blink -> big VERIFIED result panel");
+  check(live === 0 && !BD.camera.running() && $("aLive").classList.contains("frozen"), "decision made -> camera tracks stopped immediately, last frame frozen");
+  check(/access granted/.test(result()) && /blink OK/.test(result()) && /4111 \*\*\*\* \*\*\*\* 1111/.test(result()) && /\d\.\d{3}/.test(result()),
+    "result shows access granted, distance, masked card and liveness");
+  check($("aStep").hidden, "step indicator hidden after the decision");
+  await new Promise(r => setTimeout(r, 40));
+  check(labels.some(l => /^Checking/.test(l)) && labels.some(l => /now blink$/.test(l)) && labels.some(l => /^VERIFIED ✓/.test(l)),
     "labels drawn above the face box: " + labels.join(" | "));
+  check(/face engine: webgl/.test($("aDbg").textContent), "debug line shows the engine: " + $("aDbg").textContent);
+  check(BD.log.some(l => /FACE VERIFIED/.test(l)), "audit log: face verified");
+  $("aPrint").click();
+  check(printed === 1, "Print receipt opens the print dialog");
   check(!$("aW100").hidden, "withdraw buttons shown only after PIN + live face");
   $("aW100").click();
-  check(/APPROVED/.test(screen()), "transaction approved");
-  check(await wait(() => $("aLive").hidden && tracksStopped >= 1), "camera switched off after the transaction");
+  check(/APPROVED/.test(screen()) && /Withdrawal\s*100 approved/.test(result()), "transaction approved and added to the receipt");
+  check(await wait(() => $("aLive").hidden && tracksStopped >= 1), "camera view closed after the transaction");
+
+  // sparse frames (slow computer, 2 frames/s): the blink is still caught
+  labels = []; $("aInsert").click();
+  check($("aResult").hidden, "new card: previous result cleared");
+  keys("5821");
+  await wait(() => gumCalls === 2);
+  play(desc.obama_2009, [OPEN, OPEN, OPEN, CLOSED, OPEN, OPEN], 0.5);
+  check(await wait(() => /VERIFIED/.test(result())), "2 frames/s: blink caught, verified");
+  $("aInsert").click();   // eject
 
   // a photo of the customer held up to the camera: matches, but never blinks
   labels = []; $("aInsert").click(); keys("5821");
-  await wait(() => gumCalls === 2);
+  await wait(() => gumCalls === 3);
   play(desc.obama_2009, STATIC);
-  const okPhoto = await wait(() => /never blinked/.test(screen()));
-  if (!okPhoto) console.log("    screen: " + screen() + "\n    log: " + BD.log.slice(0, 12).join(" / ") + "\n    queue left: " + queue.length);
-  check(okPhoto, "photo of the customer (no blink) refused 3 times -> card blocked");
-  check(labels.some(l => /No blink/.test(l)), "\"No blink: photo?\" drawn above the face");
+  check(await wait(() => /REJECTED/.test(result()) && /No blink detected/.test(result())), "photo (no blink): REJECTED - No blink detected");
+  check(live === 0 && !BD.camera.running() && !$("aAgain").hidden && /2 left/.test($("aAgain").textContent), "camera off after the rejection, Try again (2 left) offered");
+  check(/attempt 1 of 3|1 of 3/i.test(result()), "result says attempt 1 of 3");
+  for (let k = 2; k <= 3; k++) {
+    $("aAgain").click();
+    await wait(() => gumCalls === 2 + k);
+    play(desc.obama_2009, STATIC);
+    if (k < 3) await wait(() => /REJECTED/.test(result()) && new RegExp(k + " of 3").test(result()));
+  }
+  const okPhoto = await wait(() => /CARD BLOCKED/.test(result()) && /never blinked/.test(screen()));
+  if (!okPhoto) console.log("    screen: " + screen() + "\n    result: " + result() + "\n    log: " + BD.log.slice(0, 12).join(" / "));
+  check(okPhoto, "photo refused 3 times -> CARD BLOCKED panel, card ejected");
+  check(live === 0 && $("aLive").hidden, "camera off after the card is blocked");
+  check(labels.some(l => /No blink/.test(l)), "\"No blink detected\" drawn above the face");
   check(BD.log.filter(l => /LIVENESS FAILED/.test(l)).length === 3, "audit log: 3 liveness failures");
   $("aUnblock").click();
 
   // thief with the stolen card + PIN, live in front of the camera
   labels = []; $("aInsert").click(); keys("5821");
-  await wait(() => gumCalls === 3);
-  play(desc.biden_2021, [...BLINK, ...BLINK, ...BLINK, ...BLINK, ...BLINK]);
-  check(await wait(() => /Face not verified/.test(screen()) && /2 attempts left/.test(screen())), "thief's live face rejected, 2 attempts left");
-  check(await wait(() => /face did not match 3 times/.test(screen())), "3 live mismatches after a correct PIN -> card blocked");
-  await new Promise(r => setTimeout(r, 60));
-  check(labels.some(l => /^Not matching ✗/.test(l)), "\"Not matching ✗\" drawn above the thief's face");
+  await wait(() => gumCalls === 6);
+  play(desc.biden_2021, BLINK);
+  check(await wait(() => /REJECTED/.test(result()) && /Not matching/.test(result())), "thief: REJECTED - Not matching (attempt 1 of 3)");
+  check(/2 attempts left/.test(screen()), "ATM screen: 2 attempts left");
+  for (let k = 2; k <= 3; k++) { $("aAgain").click(); await wait(() => gumCalls === 5 + k); play(desc.biden_2021, BLINK); if (k < 3) await wait(() => new RegExp(k + " of 3").test(result())); }
+  check(await wait(() => /CARD BLOCKED/.test(result())), "3 live mismatches after a correct PIN -> CARD BLOCKED");
+  await new Promise(r => setTimeout(r, 40));
+  check(labels.some(l => /^NOT MATCHING ✗/.test(l)), "\"NOT MATCHING ✗\" drawn above the thief's face");
   $("aInsert").click();
   check(/Card blocked/.test(screen()), "blocked card refused, even for the right owner");
   $("aUnblock").click();
+
+  // nobody in front of the camera: the attempt is time-boxed
+  $("aInsert").click(); keys("5821");
+  await wait(() => gumCalls === 9);
+  play(desc.obama_2009, Array(60).fill(null));
+  check(await wait(() => /REJECTED/.test(result()) && /No face seen in time/.test(result())), "no face -> time is up after the time box: REJECTED - No face seen in time");
+  check(live === 0, "camera off after the timeout");
+  w.BankDemo.key("CANCEL");
 
   // wrong PINs: the camera never opens
   const g0 = gumCalls;
@@ -198,8 +254,10 @@ async function pageFlow(desc) {
   gumMode = "ok"; $("aRetry").click();
   check(await wait(() => !$("aLive").hidden), "Retry camera opens it once allowed");
   w.BankDemo.key("CANCEL");
-  check(await wait(() => $("aLive").hidden), "Cancel ejects the card and closes the camera");
+  check(await wait(() => $("aLive").hidden && live === 0), "Cancel ejects the card and closes the camera");
 
+  const css = fs.readFileSync(D("index.html"), "utf8");
+  check(/@media print/.test(css) && /#aResult/.test(css.slice(css.indexOf("@media print"))), "print stylesheet prints only the receipt");
   $("tol").value = "0.60"; $("tol").dispatchEvent(new w.Event("input"));
   check($("tolOut").textContent === "0.60", "tolerance slider updates");
   clearInterval(spy);
@@ -213,6 +271,12 @@ async function pageFlow(desc) {
     const d = (a, b) => BC.distance(desc[a], desc[b]);
     console.log(`  browser distances: Obama 2012-2009 ${d("obama_2012", "obama_2009").toFixed(3)}, Obama 2012-Biden ${d("obama_2012", "biden_2021").toFixed(3)}, Obama 2009-Biden ${d("obama_2009", "biden_2021").toFixed(3)}`);
     check(d("obama_2012", "obama_2009") < 0.5 && d("obama_2012", "biden_2021") > 0.5, "verdicts at the demo tolerance 0.50 as expected");
+    if (desc.tiny_obama_2009 && desc.tiny_biden_2021) {
+      // enrolment (SSD crop) vs live check (tiny detector crop): the verdicts must not change
+      const g = BC.distance(desc.obama_2012, desc.tiny_obama_2009), i = BC.distance(desc.obama_2012, desc.tiny_biden_2021);
+      console.log(`  enrolled (SSD) vs live (tiny) detector: Obama 2012-2009 ${g.toFixed(3)}, Obama 2012-Biden ${i.toFixed(3)}`);
+      check(g < 0.5 && i > 0.5, "SSD-enrolled template vs tiny-detector live crops: same verdicts");
+    }
   } else {
     const r = (s) => { let x = s; return Array.from({ length: 128 }, () => ((x = (x * 16807) % 2147483647) / 2147483647 - 0.5) * 0.18); };
     const a = r(7);

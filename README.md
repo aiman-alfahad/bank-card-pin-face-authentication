@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/aiman-alfahad/bank-card-pin-face-authentication/actions/workflows/tests.yml/badge.svg)](https://github.com/aiman-alfahad/bank-card-pin-face-authentication/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**[▶ Live demo](https://aiman-alfahad.github.io/bank-card-pin-face-authentication/)**: open a test bank account with a PIN and a face (live camera, an example portrait, or a photo uploaded by the bank officer), then use a green ATM: type the PIN on the keypad and, as soon as it is accepted, **the camera opens by itself**. A box follows your face and the result is written **above the box in real time** (*Checking…*, *Blink to confirm*, *Verified ✓* or *Not matching ✗*). There is **no photo upload and no snapshot at the ATM**, and you must **blink**, so a photo of the customer held up to the camera is refused. Try the **thief scenario**: enrol the example customer, type the stolen PIN and look at the camera yourself. It all runs in your browser; camera frames are never uploaded.
+**[▶ Live demo](https://aiman-alfahad.github.io/bank-card-pin-face-authentication/)**: open a test bank account with a PIN and a face (live camera, an example portrait, or a photo uploaded by the bank officer), then use a green ATM: type the PIN on the keypad and, as soon as it is accepted, **the camera opens by itself**. A box follows your face and the result is written **above the box in real time** (*Checking…*, *Matched: now blink*, *VERIFIED ✓* or *NOT MATCHING ✗*), with a step indicator and countdown. Each attempt takes at most about 10 s; once decided, **the camera turns off** and a big result panel (✅ VERIFIED — access granted, or ❌ REJECTED with the reason) appears, with a printable receipt. There is **no photo upload and no snapshot at the ATM**, and you must **blink**, so a photo of the customer held up to the camera is refused. Try the **thief scenario**: enrol the example customer, type the stolen PIN and look at the camera yourself. It all runs in your browser; camera frames are never uploaded.
 
 Today a stolen bank card plus its PIN (watched over a shoulder, filmed, or written down) is all it takes to empty an account at an ATM. This project adds a second factor that cannot be handed over: the customer's **face**.
 
@@ -34,7 +34,7 @@ flowchart LR
       Q -- no x3 --> B[card blocked]
       Q -- yes --> U[decrypt template<br/>with the PIN]
       U --> L[camera opens:<br/>live frames]
-      L --> V{4 of 5 frames match<br/>+ blink? 3 tries}
+      L --> V{2 of 3 frames match<br/>+ blink? max ~10 s, 3 tries}
       V -- yes --> OK[transaction approved]
       V -- no x3 --> B2[card blocked:<br/>suspected stolen card + PIN]
     end
@@ -58,23 +58,24 @@ ATM rules: 3 wrong PINs in a row block the card. After a correct PIN the camera 
 
 A photo-based check has an obvious hole: an impostor could simply upload or hold up a photo of the customer. So at the ATM the face is checked **only on the live camera**:
 
-1. **Real time.** Every video frame: find the face, draw the box, and write the current result *above the box* (`Checking…` → `Blink to confirm (0.39)` → `Verified ✓ 0.39`, or `Not matching ✗ 0.83` in red).
-2. **Vote over frames.** The distance to the template is measured on live frames; **4 of the last 5** must agree. One lucky frame is not enough for a thief, one bad frame does not reject the customer, and a different person is rejected after about half a second.
-3. **Blink (liveness).** Once the face matches, the customer must blink. The blink is found with the **eye aspect ratio** (EAR, Soukupová & Čech 2016) from the 6 landmarks of each eye in the 68-point face model: `EAR = (|p2−p6| + |p3−p5|) / (2|p1−p4|)`, about 0.3 with the eye open and close to 0 when it closes. The thresholds are relative to the person's own open-eye EAR. A matching face that does not blink within 8 s is refused as *"No blink: photo?"*.
-4. **Attempts.** A mismatch, no blink, or no face within 15 s is one failed attempt; after 3 the card is blocked.
+1. **Real time.** Every video frame: find the face, draw the box, and write the current result *above the box* (`Checking… 0.41` → `Matched 0.39: now blink` → `VERIFIED ✓ 0.39`, or `NOT MATCHING ✗ 0.83` in red). A step indicator with a countdown sits above the video (`Attempt 1 of 3 · Step 2: face matched, now blink · 4 s`).
+2. **Vote over frames.** The distance to the template is measured on live frames; **2 of the last 3** must agree. One lucky frame is not enough for a thief, one bad frame does not reject the customer, and a different person is rejected after 3 frames.
+3. **Blink (liveness).** Once the face matches, the customer must blink. The blink is found with the **eye aspect ratio** (EAR, Soukupová & Čech 2016) from the 6 landmarks of each eye in the 68-point face model: `EAR = (|p2−p6| + |p3−p5|) / (2|p1−p4|)`, about 0.3 with the eye open and close to 0 when it closes. A blink is **one** frame at least 22% below the person's own open-eye EAR, followed by open eyes again within 2.5 s, so it is caught even at 2 frames per second. A matching face that does not blink within 6 s is refused: *"No blink detected"*.
+4. **Time-boxed and final.** Every attempt ends within about 10 s (a face that matches late still gets 3 s to blink) with one clear result: verified, not matching, no blink, or no face in time. **As soon as it is decided the camera turns off**, the last frame stays frozen with the box and the result, and a big result panel appears: ✅ *VERIFIED — access granted* (card, time, distance, "liveness: blink OK") or ❌ *REJECTED* with the reason. The panel is a receipt: **Print receipt** prints only the panel. After a rejection the customer presses *Try again*; after 3 failed attempts: ⛔ *CARD BLOCKED*.
+5. **Speed.** The live loop uses the small **TinyFaceDetector** (320 px input) instead of SSD MobileNet, on the GPU (WebGL), and the models are loaded and warmed up while the PIN is typed. A grey line under the camera shows the engine (`webgl`, or `cpu` without a GPU) and the measured frames per second. SSD is still used for photos at the branch.
 
 | | Plain photo check | This ATM |
 |---|---|---|
 | Upload a photo of the customer | accepted | **impossible** (no upload at the ATM) |
 | Hold a printed / on-screen photo of the customer up to the camera | accepted | **refused** (never blinks) |
-| Different person with the stolen card + PIN | refused | refused (4 of 5 live frames must match) |
+| Different person with the stolen card + PIN | refused | refused (2 of 3 live frames must match) |
 | Video replay of the customer blinking, 3-D mask | – | **not stopped** (needs presentation-attack detection, see [Limits](#limits)) |
 
-The same rules run in Python ([`bankface/liveness.py`](bankface/liveness.py), webcam loop in [`bankface/camera.py`](bankface/camera.py)) and in the browser ([`docs/liveness.js`](docs/liveness.js)). An end-to-end test feeds a real portrait to the live camera loop frame after frame: the dlib face model matches it, the box and *"Blink to confirm"* are drawn, it never blinks, and the card is blocked after 3 attempts.
+The same rules run in Python ([`bankface/liveness.py`](bankface/liveness.py), webcam loop in [`bankface/camera.py`](bankface/camera.py)) and in the browser ([`docs/liveness.js`](docs/liveness.js)). An end-to-end test feeds a real portrait to the live camera loop frame after frame: the dlib face model matches it, the box and *"Matched …: now blink"* are drawn, it never blinks, and the card is blocked after 3 attempts.
 
 ## Results: attack scenarios on real faces
 
-The face-matching numbers below are measured on still photos (one photo per attempt), which is what the LFW benchmark provides; the live ATM additionally needs 4 of 5 frames to agree and a blink, so it is at least as strict for a thief. All numbers are measured with real dlib face descriptors of the **LFW** benchmark (7,668 photos of 4,268 people in which a face was found; the descriptors were computed by [face-verification-biometric-template](https://github.com/aiman-alfahad/face-verification-biometric-template), whose LFW EER is 1.2%). A "customer" is enrolled from one photo and comes back with *different* photos of themselves; a "thief" is someone else holding the card and the correct PIN. Script: [`tools/run_attack_evaluation.py`](tools/run_attack_evaluation.py), seed 2021, full output in [`results/metrics.json`](results/metrics.json).
+The face-matching numbers below are measured on still photos (one photo per attempt), which is what the LFW benchmark provides; the live ATM additionally needs 2 of 3 frames to agree and a blink, so it is at least as strict for a thief. All numbers are measured with real dlib face descriptors of the **LFW** benchmark (7,668 photos of 4,268 people in which a face was found; the descriptors were computed by [face-verification-biometric-template](https://github.com/aiman-alfahad/face-verification-biometric-template), whose LFW EER is 1.2%). A "customer" is enrolled from one photo and comes back with *different* photos of themselves; a "thief" is someone else holding the card and the correct PIN. Script: [`tools/run_attack_evaluation.py`](tools/run_attack_evaluation.py), seed 2021, full output in [`results/metrics.json`](results/metrics.json).
 
 **At the bank setting, tolerance 0.50:**
 

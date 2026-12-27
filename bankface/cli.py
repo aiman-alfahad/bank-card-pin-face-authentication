@@ -81,7 +81,10 @@ def cmd_enroll(a) -> int:
 
 
 def _live_camera(atm, a):
-    """PIN accepted -> open the camera -> live box + status -> vote + blink."""
+    """PIN accepted -> open the camera -> live box + status -> time-boxed attempts -> final result.
+
+    The camera is released as soon as the ATM has decided (verified, or card blocked).
+    """
     try:
         from .camera import LiveCamera
 
@@ -89,21 +92,54 @@ def _live_camera(atm, a):
     except Exception as e:  # no OpenCV, no camera, no dlib
         print(f"camera not available: {e}", file=sys.stderr)
         return None
-    print("Look at the camera and blink when asked.")
-    last = {"label": None}
+    print("Camera on. Look at it; blink when asked.")
+    last = {"state": None}
 
     def on_frame(obs, status):
         cam.show(obs, status)
-        if a.headless and status.label != last["label"]:
-            print("  " + status.label)
-            last["label"] = status.label
-        if status.final and not status.ok:
-            print(f"  attempt failed: {status.reason}")
+        if status.state != last["state"]:
+            last["state"] = status.state
+            if not status.final:
+                print(f"  {status.step}: {status.label}  ({status.remaining:.0f} s left)")
+        if status.final:
+            last["state"] = None
+            n = atm.face_attempts + 1
+            if status.ok:
+                print(f"  attempt {n} of {atm.max_face_attempts}: {status.label}")
+            else:
+                print(f"  attempt {n} of {atm.max_face_attempts}: {status.label} - {status.reason}")
 
     try:
         return atm.verify_live(cam.observations(), on_frame=on_frame)
     finally:
         cam.close()
+        print("Camera off.")
+
+
+def _result_block(atm, step, card) -> str:
+    """The final, printable result of the live check (like an ATM receipt)."""
+    import datetime
+
+    d = step.details or {}
+    if step.ok:
+        title = "VERIFIED - access granted"
+    elif step.code == "card_blocked":
+        title = "REJECTED - card blocked"
+    else:
+        title = "REJECTED"
+    lines = ["=" * 44, f"  {title}", "-" * 44,
+             f"  card       {cards.mask(card)}",
+             f"  time       {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
+    if d.get("distance") is not None:
+        lines.append(f"  distance   {d['distance']:.3f} (tolerance {atm.tolerance:.2f})")
+    if step.ok:
+        lines.append(f"  liveness   {d.get('liveness', 'blink OK')}")
+    elif d.get("reason"):
+        lines.append(f"  reason     {d['reason']}")
+    if d.get("attempt"):
+        lines.append(f"  attempt    {d['attempt']} of {atm.max_face_attempts}")
+    lines.append("=" * 44)
+    return "\n".join(lines)
 
 
 def cmd_atm(a) -> int:
@@ -130,6 +166,7 @@ def cmd_atm(a) -> int:
             atm.eject()
             return 2
         print(s)
+        print(_result_block(atm, s, a.card))
     else:
         print("[offline test mode: still images, no liveness check - not for ATM use]")
         for f in a.image:

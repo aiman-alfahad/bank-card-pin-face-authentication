@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.0 (2026-12-27)
+
+The live check is now fast, time-boxed and always ends with a clear, final result.
+
+* Problem seen on a real webcam with 1.1.0: the check took long and showed no clear verdict. Causes:
+  SSD MobileNet on every live frame (about 4x slower than the tiny detector in a CPU benchmark of
+  this bundle), a 5-frame vote plus a blink detector that needed several frames with closed eyes
+  (easily missed at a few frames per second), up to 15 s per attempt, and small status text.
+* Live loop: TinyFaceDetector (320 px) + landmarks + descriptor on every frame, GPU (WebGL) first,
+  models loaded and warmed up while the PIN is typed; engine and frames/s shown under the camera.
+* Decision: 2 of the last 3 frames; blink = one frame 22% below the person's open-eye EAR, then open
+  again (works at 2 frames/s); every attempt time-boxed (about 10 s) with a step indicator and
+  countdown; new outcome "No blink detected".
+* Final result: as soon as it is decided the camera tracks are stopped, the last frame stays frozen
+  with the box and label, and a big panel shows VERIFIED - access granted (card, time, distance,
+  liveness) or REJECTED with the reason, plus "Print receipt" (print stylesheet) and the audit log;
+  "Try again" after a rejection; CARD BLOCKED after 3.
+* Python CLI: same rules; prints the step and countdown, one line per attempt, releases the camera
+  right after the decision and prints a final result block (like a receipt).
+* Tests: 57 Python tests, browser checks for the camera stopping at the decision, the result panel
+  (approve / reject / block), the timeout, blinks at 2 frames/s and the tiny detector on the portraits.
+
 ## 1.1.0 (2026-12-27)
 
 Live face check at the ATM: no uploads, no snapshots.
